@@ -2,6 +2,11 @@
 
 All notable changes are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [1.1.1]
+
+### Fixed
+- Cleanup: the `A` key only ever deselected; it now selects all SAFE and LOW RISK items, and a second press clears them. REVIEW items are still never selectable.
+
 ## [1.1.0]
 
 ### Added

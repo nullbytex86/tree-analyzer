@@ -765,7 +765,7 @@ impl App {
                 }
             }
             KeyCode::Char('a') => {
-                let select = !self.cleanup_items.iter().zip(&self.cleanup_selected).any(
+                let select = self.cleanup_items.iter().zip(&self.cleanup_selected).any(
                     |(item, selected)| matches!(item.risk, Risk::Safe | Risk::Low) && !selected,
                 );
                 for (item, selected) in self
@@ -1082,6 +1082,30 @@ mod tests {
             assert!(menu.contains("Smart cleanup"));
             app.screen = Screen::Welcome;
         }
+    }
+
+    #[test]
+    fn a_key_selects_all_safe_and_low_then_clears_them() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = test_app(dir.path().join("index.sqlite"));
+        let advice = |risk| crate::model::CleanupAdvice {
+            path: PathBuf::from("x"),
+            logical_bytes: 1,
+            allocated_bytes: None,
+            risk,
+            reason: String::new(),
+            consequence: String::new(),
+            modified_unix: None,
+            file_identity: None,
+            link_count: None,
+        };
+        app.cleanup_items = vec![advice(Risk::Safe), advice(Risk::Low), advice(Risk::Review)];
+        app.cleanup_selected = vec![false; 3];
+        let a = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE);
+        app.handle_cleanup_key(a);
+        assert_eq!(app.cleanup_selected, vec![true, true, false]);
+        app.handle_cleanup_key(a);
+        assert_eq!(app.cleanup_selected, vec![false, false, false]);
     }
 
     fn screen_text(app: &App, width: u16, height: u16) -> String {
