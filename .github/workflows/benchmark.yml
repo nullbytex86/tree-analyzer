@@ -1,0 +1,94 @@
+name: Benchmark
+
+# Compares scan speed of this commit against the previous release tag, on the
+# same runner and the same synthetic fixture (flat directory of 128-byte files).
+# Runs for every release tag and on demand. Shared CI runners are noisy: treat
+# differences of a few percent as noise; the median of several runs is used.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "Baseline git ref (default: previous release tag)"
+        required: false
+      files:
+        description: "Files in the synthetic fixture"
+        required: false
+        default: "200000"
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: Compare (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Pick baseline
+        id: base
+        env:
+          INPUT_BASE: ${{ github.event.inputs.base }}
+        run: |
+          if [ -n "$INPUT_BASE" ]; then
+            base="$INPUT_BASE"
+          else
+            base=$(git tag --list 'v*' --sort=-v:refname | grep -v "^${GITHUB_REF_NAME}$" | head -n 1)
+          fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "Baseline: ${base:-none}"
+
+      - name: Build current
+        run: cargo build --release --example benchmark --target-dir target-new
+
+      - name: Build baseline
+        if: steps.base.outputs.base != ''
+        run: |
+          git worktree add ../base-src "${{ steps.base.outputs.base }}"
+          (cd ../base-src && cargo build --release --example benchmark --target-dir "$GITHUB_WORKSPACE/target-old")
+
+      - name: Run and compare
+        env:
+          FILES: ${{ github.event.inputs.files || '200000' }}
+          BASE: ${{ steps.base.outputs.base }}
+        run: |
+          ext=""; [ "$RUNNER_OS" = "Windows" ] && ext=".exe"
+          median() {
+            bin="$1"; vals=""
+            for i in 1 2 3 4 5; do
+              v=$("$bin" "$FILES" | sed -n 's/^files_per_second=//p')
+              vals="$vals $v"
+            done
+            echo $vals | tr ' ' '\n' | sort -n | sed -n '3p'
+          }
+          new=$(median "target-new/release/examples/benchmark$ext")
+          {
+            echo "### Scan speed on $RUNNER_OS ($FILES files, median of 5)"
+            echo
+            echo "| Build | Files / second |"
+            echo "|---|---:|"
+            if [ -n "$BASE" ]; then
+              old=$(median "target-old/release/examples/benchmark$ext")
+              echo "| $BASE | $old |"
+              echo "| $GITHUB_REF_NAME ($GITHUB_SHA) | $new |"
+              echo
+              awk -v o="$old" -v n="$new" 'BEGIN { printf "Change: %+.1f%%\n", (n/o-1)*100 }'
+            else
+              echo "| $GITHUB_REF_NAME ($GITHUB_SHA) | $new |"
+              echo
+              echo "No earlier release tag to compare against."
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
