@@ -1,4 +1,5 @@
-﻿use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -59,7 +60,102 @@ CREATE TABLE IF NOT EXISTS state (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS benchmarks (
+    id INTEGER PRIMARY KEY,
+    version TEXT NOT NULL,
+    os TEXT NOT NULL,
+    root BLOB NOT NULL,
+    entries INTEGER NOT NULL,
+    files INTEGER NOT NULL,
+    millis INTEGER NOT NULL,
+    workers INTEGER NOT NULL,
+    recorded_at INTEGER NOT NULL
+);
 ";
+
+struct FileTotals {
+    grandparent: Vec<u8>,
+    count: u64,
+    logical: u64,
+    allocated: Option<u64>,
+}
+
+/// Smallest scan (in entries) that is meaningful as a speed measurement.
+pub const BENCH_MIN_ENTRIES: u64 = 2_000;
+
+/// One completed scan's speed, kept locally so versions can be compared on the same folder.
+#[derive(Debug, Clone)]
+pub struct BenchRecord {
+    pub version: String,
+    pub os: String,
+    pub root: PathBuf,
+    pub entries: u64,
+    pub files: u64,
+    pub millis: u64,
+    pub workers: u64,
+    pub recorded_at: i64,
+}
+
+impl BenchRecord {
+    pub fn entries_per_second(&self) -> f64 {
+        self.entries as f64 / (self.millis.max(1) as f64 / 1000.0)
+    }
+}
+
+/// What the Home screen shows: this version's newest scan and, when one exists, an earlier
+/// version's scan of the same folder to compare against.
+#[derive(Debug, Clone, Default)]
+pub struct BenchView {
+    pub current: Option<BenchRecord>,
+    /// Earlier version, same folder, similar size: a fair comparison.
+    pub baseline: Option<BenchRecord>,
+    /// Newest scan from another version when no fair comparison exists yet.
+    pub other: Option<BenchRecord>,
+}
+
+impl BenchView {
+    /// Percent change in speed versus the baseline (positive = faster).
+    pub fn improvement_percent(&self) -> Option<f64> {
+        let (current, baseline) = (self.current.as_ref()?, self.baseline.as_ref()?);
+        let before = baseline.entries_per_second();
+        (before > 0.0).then(|| (current.entries_per_second() / before - 1.0) * 100.0)
+    }
+
+    /// `records` must be newest first. Only scans from the same OS are compared.
+    pub fn from_records(records: &[BenchRecord], version: &str) -> Self {
+        let os = std::env::consts::OS;
+        let same_os = |record: &&BenchRecord| record.os == os;
+        let current = records
+            .iter()
+            .filter(same_os)
+            .find(|record| record.version == version)
+            .cloned();
+        let others = || {
+            records
+                .iter()
+                .filter(same_os)
+                .filter(|record| record.version != version)
+        };
+        let baseline = current.as_ref().and_then(|current| {
+            others()
+                .find(|other| {
+                    let (a, b) = (other.entries as f64, current.entries as f64);
+                    other.root == current.root && a >= b * 0.75 && a <= b * 1.25
+                })
+                .cloned()
+        });
+        let other = if baseline.is_none() {
+            others().next().cloned()
+        } else {
+            None
+        };
+        Self {
+            current,
+            baseline,
+            other,
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct IndexedEntry {
@@ -111,13 +207,74 @@ impl Store {
         let connection = Connection::open(path)
             .with_context(|| format!("cannot open database {}", path.display()))?;
         connection.busy_timeout(Duration::from_secs(10))?;
-        connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=FILE; PRAGMA foreign_keys=ON;")?;
+        connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=FILE; PRAGMA foreign_keys=ON; PRAGMA cache_size=-65536;")?;
         connection.execute_batch(SCHEMA)?;
         connection.execute(
             "UPDATE scans SET status='abandoned' WHERE status='running'",
             [],
         )?;
         Ok(Self { connection })
+    }
+
+    pub fn record_benchmark(&self, record: &BenchRecord) -> Result<()> {
+        if record.entries < BENCH_MIN_ENTRIES || record.millis == 0 {
+            return Ok(());
+        }
+        self.connection.execute(
+            "INSERT INTO benchmarks(version,os,root,entries,files,millis,workers,recorded_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![
+                record.version,
+                record.os,
+                path_to_bytes(&record.root),
+                record.entries,
+                record.files,
+                record.millis,
+                record.workers,
+                record.recorded_at
+            ],
+        )?;
+        // Keep the table small: the newest 200 measurements are plenty.
+        self.connection.execute(
+            "DELETE FROM benchmarks WHERE id NOT IN (SELECT id FROM benchmarks ORDER BY id DESC LIMIT 200)",
+            [],
+        )?;
+        Ok(())
+    }
+
+    /// Newest benchmark records first.
+    pub fn benchmarks(&self, limit: u32) -> Result<Vec<BenchRecord>> {
+        let mut statement = self.connection.prepare(
+            "SELECT version,os,root,entries,files,millis,workers,recorded_at
+             FROM benchmarks ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = statement.query_map([limit], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+                row.get::<_, u64>(3)?,
+                row.get::<_, u64>(4)?,
+                row.get::<_, u64>(5)?,
+                row.get::<_, u64>(6)?,
+                row.get::<_, i64>(7)?,
+            ))
+        })?;
+        let mut records = Vec::new();
+        for row in rows {
+            let (version, os, root, entries, files, millis, workers, recorded_at) = row?;
+            records.push(BenchRecord {
+                version,
+                os,
+                root: bytes_to_path(root)?,
+                entries,
+                files,
+                millis,
+                workers,
+                recorded_at,
+            });
+        }
+        Ok(records)
     }
 
     pub fn start_scan(&mut self, root: &Path, started_at: i64) -> Result<i64> {
@@ -146,21 +303,27 @@ impl Store {
             )?;
             let mut add_file = transaction.prepare_cached(
                 "INSERT INTO directory_totals(scan_id,path,parent_path,direct_files,files,logical_bytes,allocated_bytes)
-                 VALUES (?1,?2,?3,1,1,?4,?5)
+                 VALUES (?1,?2,?3,?4,?4,?5,?6)
                  ON CONFLICT(scan_id,path) DO UPDATE SET
-                    direct_files=direct_files+1, files=files+1,
+                    direct_files=direct_files+excluded.direct_files, files=files+excluded.files,
                     logical_bytes=logical_bytes+excluded.logical_bytes,
                     allocated_bytes=CASE WHEN allocated_bytes IS NULL OR excluded.allocated_bytes IS NULL THEN NULL ELSE allocated_bytes+excluded.allocated_bytes END",
             )?;
             let mut add_directory = transaction.prepare_cached(
                 "INSERT INTO directory_totals(scan_id,path,parent_path,direct_directories,directories,allocated_bytes)
-                 VALUES (?1,?2,?3,1,1,?4)
-                 ON CONFLICT(scan_id,path) DO UPDATE SET direct_directories=direct_directories+1,directories=directories+1",
+                 VALUES (?1,?2,?3,?4,?4,?5)
+                 ON CONFLICT(scan_id,path) DO UPDATE SET direct_directories=direct_directories+excluded.direct_directories,directories=directories+excluded.directories",
             )?;
 
+            // Files in one directory arrive together, so fold their totals per parent and
+            // write each parent once per batch instead of once per file.
+            let mut file_adds: HashMap<Vec<u8>, FileTotals> = HashMap::new();
+            let mut directory_adds: HashMap<Vec<u8>, (Vec<u8>, u64)> = HashMap::new();
             for entry in entries {
                 let path = path_to_bytes(&entry.path);
                 let parent = path_to_bytes(&entry.parent_path);
+                let grandparent =
+                    path_to_bytes(entry.parent_path.parent().unwrap_or(Path::new("")));
                 let kind = match entry.kind {
                     EntryKind::Directory => 0,
                     EntryKind::File => 1,
@@ -183,37 +346,59 @@ impl Store {
                     EntryKind::Directory => {
                         ensure_directory.execute(params![
                             scan_id,
-                            path_to_bytes(&entry.path),
-                            path_to_bytes(&entry.parent_path),
+                            path,
+                            parent,
                             entry.allocated_bytes
                         ])?;
                         if !entry.parent_path.as_os_str().is_empty() {
-                            add_directory.execute(params![
-                                scan_id,
-                                path_to_bytes(&entry.parent_path),
-                                path_to_bytes(entry.parent_path.parent().unwrap_or(Path::new(""))),
-                                allocated_zero()
-                            ])?;
+                            directory_adds
+                                .entry(parent)
+                                .or_insert_with(|| (grandparent, 0))
+                                .1 += 1;
                         }
                     }
                     EntryKind::File => {
-                        add_file.execute(params![
-                            scan_id,
-                            path_to_bytes(&entry.parent_path),
-                            path_to_bytes(entry.parent_path.parent().unwrap_or(Path::new(""))),
-                            entry.logical_bytes,
-                            entry.allocated_bytes
-                        ])?;
+                        let totals = file_adds.entry(parent).or_insert_with(|| FileTotals {
+                            grandparent,
+                            count: 0,
+                            logical: 0,
+                            allocated: Some(0),
+                        });
+                        totals.count += 1;
+                        totals.logical = totals.logical.saturating_add(entry.logical_bytes);
+                        totals.allocated = match (totals.allocated, entry.allocated_bytes) {
+                            (Some(sum), Some(bytes)) => Some(sum.saturating_add(bytes)),
+                            _ => None,
+                        };
                     }
                     EntryKind::Symlink | EntryKind::Other => {
                         ensure_directory.execute(params![
                             scan_id,
-                            path_to_bytes(&entry.parent_path),
-                            path_to_bytes(entry.parent_path.parent().unwrap_or(Path::new(""))),
+                            parent,
+                            grandparent,
                             allocated_zero()
                         ])?;
                     }
                 }
+            }
+            for (parent, totals) in &file_adds {
+                add_file.execute(params![
+                    scan_id,
+                    parent,
+                    totals.grandparent,
+                    totals.count,
+                    totals.logical,
+                    totals.allocated
+                ])?;
+            }
+            for (parent, (grandparent, count)) in &directory_adds {
+                add_directory.execute(params![
+                    scan_id,
+                    parent,
+                    grandparent,
+                    count,
+                    allocated_zero()
+                ])?;
             }
         }
         transaction.commit()?;
@@ -877,5 +1062,59 @@ fn allocated_zero() -> Option<u64> {
     #[cfg(not(unix))]
     {
         None
+    }
+}
+
+#[cfg(test)]
+mod bench_tests {
+    use super::*;
+
+    fn record(version: &str, entries: u64, millis: u64, root: &str) -> BenchRecord {
+        BenchRecord {
+            version: version.to_owned(),
+            os: std::env::consts::OS.to_owned(),
+            root: PathBuf::from(root),
+            entries,
+            files: entries,
+            millis,
+            workers: 4,
+            recorded_at: 0,
+        }
+    }
+
+    #[test]
+    fn benchmark_view_compares_only_same_folder_and_similar_size() {
+        let records = vec![
+            record("2.0.0", 100_000, 5_000, "/data"),
+            record("1.0.0", 10, 1, "/tiny"),
+            record("1.0.0", 100_000, 10_000, "/data"),
+        ];
+        let view = BenchView::from_records(&records, "2.0.0");
+        let gain = view.improvement_percent().expect("fair baseline");
+        assert!((gain - 100.0).abs() < 0.001, "gain was {gain}");
+
+        let unrelated = vec![
+            record("2.0.0", 100_000, 5_000, "/data"),
+            record("1.0.0", 100_000, 10_000, "/other"),
+        ];
+        let view = BenchView::from_records(&unrelated, "2.0.0");
+        assert!(view.improvement_percent().is_none());
+        assert!(view.other.is_some());
+    }
+
+    #[test]
+    fn tiny_scans_are_not_recorded_and_real_ones_round_trip() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let store = Store::open(&dir.path().join("db.sqlite3")).expect("open");
+        store
+            .record_benchmark(&record("1.0.0", 10, 5, "/x"))
+            .expect("skip tiny");
+        assert!(store.benchmarks(10).expect("list").is_empty());
+        store
+            .record_benchmark(&record("1.0.0", 5_000, 500, "/x"))
+            .expect("record");
+        let stored = store.benchmarks(10).expect("list");
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].entries, 5_000);
     }
 }

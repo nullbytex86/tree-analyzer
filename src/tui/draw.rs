@@ -52,6 +52,7 @@ const TILES: [(u8, u8, u8); 8] = [
 
 pub(super) fn draw(frame: &mut Frame<'_>, app: &App) {
     app.hit.set((0, 0, 0));
+    app.tab_hits.set([(0, 0); 6]);
     let area = frame.area();
     if app.screen == Screen::Welcome {
         draw_welcome(frame, area, app);
@@ -91,6 +92,17 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App) {
             );
         }
         Screen::Duplicates => draw_duplicates(frame, body, app),
+        Screen::CleanupDone => {
+            draw_cleanup(frame, body, app);
+            draw_dialog(
+                frame,
+                body,
+                " Cleanup finished ",
+                app.notice.as_deref().unwrap_or("Done."),
+                OK,
+                app.settings.ascii,
+            );
+        }
         Screen::ConfirmDuplicate => {
             draw_duplicates(frame, body, app);
             let message = app
@@ -130,7 +142,7 @@ fn tab_index(screen: Screen) -> usize {
         | Screen::PathInput
         | Screen::Scanning
         | Screen::Results => 1,
-        Screen::Cleanup | Screen::ConfirmCleanup => 2,
+        Screen::Cleanup | Screen::ConfirmCleanup | Screen::CleanupDone => 2,
         Screen::Duplicates | Screen::ConfirmDuplicate => 3,
         Screen::History => 4,
         Screen::Settings => 5,
@@ -149,6 +161,15 @@ fn draw_tabs(frame: &mut Frame<'_>, area: Rect, app: &App) {
         ),
         Span::raw("  "),
     ];
+    // Remember where each tab sits so a click on the top row can switch to it.
+    let mut hits = [(0u16, 0u16); 6];
+    let mut x = area.x + 15 + 2;
+    for (index, name) in TABS.iter().enumerate() {
+        let width = name.len() as u16 + 2;
+        hits[index] = (x, x + width);
+        x += width;
+    }
+    app.tab_hits.set(hits);
     for (index, name) in TABS.iter().enumerate() {
         if index == active {
             spans.push(Span::styled(
@@ -204,6 +225,7 @@ fn hints(screen: Screen) -> &'static [(&'static str, &'static str)] {
             ("↑/↓", "select"),
             ("Space", "toggle"),
             ("A", "all eligible"),
+            ("R", "rescan"),
             ("S", "sort"),
             ("PgUp/Dn", "page"),
             ("Enter", "apply…"),
@@ -213,6 +235,7 @@ fn hints(screen: Screen) -> &'static [(&'static str, &'static str)] {
         Screen::ConfirmCleanup | Screen::ConfirmDuplicate => {
             &[("Y", "confirm"), ("any other key", "cancel")]
         }
+        Screen::CleanupDone => &[("any key", "close")],
         Screen::Duplicates => &[
             ("↑/↓", "copy"),
             ("←/→", "group"),
@@ -386,10 +409,11 @@ fn draw_home(frame: &mut Frame<'_>, area: Rect, app: &App) {
             Constraint::Length((app.drives.len().clamp(1, 4) as u16) * 2 + 2),
             Constraint::Length(6),
             Constraint::Length(6),
+            Constraint::Length(6),
             Constraint::Min(0),
         ])
         .split(side);
-    let block = panel("Storage", ACCENT2, ascii);
+    let block = panel("Storage · live", ACCENT2, ascii);
     let inner = block.inner(parts[0]);
     frame.render_widget(block, parts[0]);
     let mut lines = Vec::new();
@@ -426,8 +450,9 @@ fn draw_home(frame: &mut Frame<'_>, area: Rect, app: &App) {
             ),
             Span::styled(
                 format!(
-                    "  {}  ·  {} free",
+                    "  {}  ·  {} used  ·  {} free",
                     display_path(mount),
+                    format_bytes(u128::from(used)),
                     format_bytes(u128::from(*available))
                 ),
                 Style::default().fg(MUTED),
@@ -458,9 +483,11 @@ fn draw_home(frame: &mut Frame<'_>, area: Rect, app: &App) {
     };
     frame.render_widget(Paragraph::new(lines), inner);
 
+    draw_benchmark(frame, parts[2], app);
+
     let block = panel("Safety", OK, ascii);
-    let inner = block.inner(parts[2]);
-    frame.render_widget(block, parts[2]);
+    let inner = block.inner(parts[3]);
+    frame.render_widget(block, parts[3]);
     let tick = if ascii { "+" } else { "✓" };
     let lines = [
         "Nothing is deleted automatically",
@@ -478,10 +505,10 @@ fn draw_home(frame: &mut Frame<'_>, area: Rect, app: &App) {
     .collect::<Vec<_>>();
     frame.render_widget(Paragraph::new(lines), inner);
 
-    if parts[3].height >= 5 {
+    if parts[4].height >= 5 {
         let block = panel("Get started", ACCENT2, ascii);
-        let inner = block.inner(parts[3]);
-        frame.render_widget(block, parts[3]);
+        let inner = block.inner(parts[4]);
+        frame.render_widget(block, parts[4]);
         let tips = [
             (
                 "Scan directory",
@@ -506,6 +533,100 @@ fn draw_home(frame: &mut Frame<'_>, area: Rect, app: &App) {
     }
 }
 
+fn rate_text(record: &crate::store::BenchRecord) -> String {
+    format!(
+        "{} entries/s",
+        group_digits(record.entries_per_second() as u64)
+    )
+}
+
+/// Local scan-speed measurements, compared across versions on the same folder.
+fn draw_benchmark(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    let version = env!("CARGO_PKG_VERSION");
+    let block = panel("Benchmark", WARN, app.settings.ascii);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let bench = &app.bench;
+    let muted = Style::default().fg(MUTED);
+    let mut lines = Vec::new();
+    match (&bench.current, &bench.baseline, &bench.other) {
+        (Some(now), Some(before), _) => {
+            lines.push(kv(
+                &format!("v{version}"),
+                format!(
+                    "{}  ({} entries, {:.1}s)",
+                    rate_text(now),
+                    group_digits(now.entries),
+                    now.millis as f64 / 1000.0
+                ),
+                ACCENT,
+            ));
+            lines.push(kv(
+                &format!("v{}", before.version),
+                format!("{}  (same folder)", rate_text(before)),
+                MUTED,
+            ));
+            if let Some(change) = bench.improvement_percent() {
+                let (word, color) = if change >= 1.0 {
+                    ("faster", OK)
+                } else if change <= -1.0 {
+                    ("slower", BAD)
+                } else {
+                    ("about the same", MUTED)
+                };
+                lines.push(Line::from(vec![
+                    Span::styled(
+                        format!("{change:+.0}% "),
+                        Style::default().fg(color).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(format!("{word} than v{}", before.version), muted),
+                ]));
+            }
+        }
+        (Some(now), None, other) => {
+            lines.push(kv(
+                &format!("v{version}"),
+                format!(
+                    "{}  ({} entries, {:.1}s)",
+                    rate_text(now),
+                    group_digits(now.entries),
+                    now.millis as f64 / 1000.0
+                ),
+                ACCENT,
+            ));
+            if let Some(other) = other {
+                lines.push(kv(&format!("v{}", other.version), rate_text(other), MUTED));
+            }
+            lines.push(Line::styled(
+                "Rescan the same folder after an update to compare.",
+                muted,
+            ));
+        }
+        (None, _, Some(other)) => {
+            lines.push(kv(
+                &format!("v{}", other.version),
+                format!("{} (last measured)", rate_text(other)),
+                MUTED,
+            ));
+            lines.push(Line::styled(
+                format!("Scan the same folder with v{version} to see the change."),
+                muted,
+            ));
+        }
+        _ => {
+            lines.push(Line::styled(
+                "Finish a scan (2,000+ entries) to measure speed.",
+                muted,
+            ));
+            lines.push(Line::styled(
+                "Results stay on this computer; nothing is uploaded.",
+                muted,
+            ));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
 // ---------------------------------------------------------------- drives
 
 fn draw_drives(frame: &mut Frame<'_>, area: Rect, app: &App) {
@@ -527,7 +648,7 @@ fn draw_drives(frame: &mut Frame<'_>, area: Rect, app: &App) {
     frame.render_widget(block, cols[0]);
     let per = 3usize;
     let visible = (usize::from(inner.height) / per).max(1);
-    let start = window(app.drives.len(), app.drive_selection, visible);
+    let start = list_start(app, app.drives.len(), app.drive_selection, visible);
     app.hit.set((inner.y, per as u16, start));
     let mut lines = Vec::new();
     for (index, (name, mount, total, available, fs)) in
@@ -637,7 +758,8 @@ fn draw_picker(frame: &mut Frame<'_>, area: Rect, app: &App) {
     let inner = block.inner(cols[0]);
     frame.render_widget(block, cols[0]);
     let visible = usize::from(inner.height).max(1);
-    let start = window(
+    let start = list_start(
+        app,
         app.directory_picker_entries.len(),
         app.directory_picker_selection,
         visible,
@@ -1021,7 +1143,7 @@ fn draw_table(frame: &mut Frame<'_>, area: Rect, app: &App) {
         ..inner
     };
     let visible = usize::from(list.height).max(1);
-    let start = window(app.entries.len(), app.entry_selection, visible);
+    let start = list_start(app, app.entries.len(), app.entry_selection, visible);
     app.hit.set((list.y, 1, start));
     scrollbar(
         frame,
@@ -1029,7 +1151,7 @@ fn draw_table(frame: &mut Frame<'_>, area: Rect, app: &App) {
         list.y,
         list.height,
         app.entries.len(),
-        app.entry_selection,
+        view_pos(app, app.entries.len(), list.height, app.entry_selection),
     );
     let mut lines = Vec::new();
     for (index, entry) in app.entries.iter().enumerate().skip(start).take(visible) {
@@ -1305,7 +1427,7 @@ fn draw_cleanup(frame: &mut Frame<'_>, area: Rect, app: &App) {
         );
     } else {
         let visible = usize::from(inner.height).saturating_sub(1).max(1);
-        let start = window(app.cleanup_items.len(), app.cleanup_selection, visible);
+        let start = list_start(app, app.cleanup_items.len(), app.cleanup_selection, visible);
         app.hit.set((inner.y + 1, 1, start));
         scrollbar(
             frame,
@@ -1313,7 +1435,12 @@ fn draw_cleanup(frame: &mut Frame<'_>, area: Rect, app: &App) {
             inner.y + 1,
             inner.height.saturating_sub(1),
             app.cleanup_items.len(),
-            app.cleanup_selection,
+            view_pos(
+                app,
+                app.cleanup_items.len(),
+                inner.height.saturating_sub(1),
+                app.cleanup_selection,
+            ),
         );
         let path_w = usize::from(inner.width).saturating_sub(34);
         let mut lines = vec![Line::styled(
@@ -1870,6 +1997,32 @@ fn scrollbar(frame: &mut Frame, inner: Rect, rows_y: u16, rows_h: u16, len: usiz
         area,
         &mut state,
     );
+}
+
+/// Scrollbar thumb position: the selection, or the wheel offset when the user is scrolling.
+fn view_pos(app: &App, len: usize, rows: u16, sel: usize) -> usize {
+    match app.scroll_off.get() {
+        Some(offset) => {
+            let max = len.saturating_sub(usize::from(rows));
+            (offset.min(max) * len.saturating_sub(1))
+                .checked_div(max)
+                .unwrap_or(0)
+        }
+        None => sel,
+    }
+}
+
+/// First visible row. A mouse-wheel offset (which does not move the selection) wins over the
+/// "keep the selection visible" window until the next key press or click.
+fn list_start(app: &App, len: usize, sel: usize, rows: usize) -> usize {
+    match app.scroll_off.get() {
+        Some(offset) => {
+            let offset = offset.min(len.saturating_sub(rows));
+            app.scroll_off.set(Some(offset));
+            offset
+        }
+        None => window(len, sel, rows),
+    }
 }
 
 fn window(len: usize, sel: usize, rows: usize) -> usize {

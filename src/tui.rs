@@ -25,7 +25,7 @@ use crate::model::{CleanupAdvice, DuplicateReport, EntryKind, Risk, ScanProgress
 use crate::platform::{display_path, mounted_filesystems};
 use crate::scanner::{Analyzer, available_parallelism};
 use crate::settings::Settings;
-use crate::store::{IndexedChild, SortOrder, Store};
+use crate::store::{BenchView, IndexedChild, SortOrder, Store};
 
 mod draw;
 
@@ -62,6 +62,7 @@ enum Screen {
     Results,
     Cleanup,
     ConfirmCleanup,
+    CleanupDone,
     Duplicates,
     ConfirmDuplicate,
     History,
@@ -120,6 +121,16 @@ struct App {
     should_exit: bool,
     /// Draw-time hit box of the main list: (first row, rows per item, first index).
     hit: std::cell::Cell<(u16, u16, usize)>,
+    /// Draw-time x ranges of the six top tabs, for mouse clicks.
+    tab_hits: std::cell::Cell<[(u16, u16); 6]>,
+    /// Mouse-wheel scroll offset; `None` keeps the selected row in view.
+    scroll_off: std::cell::Cell<Option<usize>>,
+    /// Smart Cleanup was already scanned this session, so reopening it does not rescan.
+    cleanup_loaded: bool,
+    /// Text of the "cleanup finished" dialog.
+    notice: Option<String>,
+    drives_at: Instant,
+    bench: BenchView,
     speed_history: Vec<u64>,
     last_sample: Instant,
     last_files: u64,
@@ -172,10 +183,43 @@ impl App {
             status: String::from("Ready"),
             should_exit: false,
             hit: std::cell::Cell::new((0, 0, 0)),
+            tab_hits: std::cell::Cell::new([(0, 0); 6]),
+            scroll_off: std::cell::Cell::new(None),
+            cleanup_loaded: false,
+            notice: None,
+            drives_at: Instant::now(),
+            bench: BenchView::default(),
             speed_history: Vec::new(),
             last_sample: Instant::now(),
             last_files: 0,
         })
+    }
+
+    /// Reloads the stored scan-speed measurements shown on the Home screen.
+    fn refresh_bench(&mut self) {
+        self.bench = Store::open(self.analyzer.database_path())
+            .and_then(|store| store.benchmarks(50))
+            .map(|records| BenchView::from_records(&records, env!("CARGO_PKG_VERSION")))
+            .unwrap_or_default();
+    }
+
+    /// Keeps the drive usage bars live while a drive-related screen is open.
+    fn tick(&mut self) {
+        let watching = matches!(
+            self.screen,
+            Screen::Menu | Screen::Drives | Screen::Results | Screen::Cleanup | Screen::CleanupDone
+        );
+        if watching && self.drives_at.elapsed() >= Duration::from_secs(2) {
+            self.refresh_drives();
+        }
+    }
+
+    fn refresh_drives(&mut self) {
+        self.drives = mounted_filesystems();
+        self.drive_selection = self
+            .drive_selection
+            .min(self.drives.len().saturating_sub(1));
+        self.drives_at = Instant::now();
     }
 
     fn start_scan(&mut self, root: PathBuf) {
@@ -329,6 +373,7 @@ impl App {
             TaskResult::Scan(Ok((scan_id, summary))) => {
                 self.scan_id = Some(scan_id);
                 self.summary = Some(summary.clone());
+                self.refresh_bench();
                 match Store::open(self.analyzer.database_path()).and_then(|store| {
                     self.largest_entries = store.largest_entries(scan_id, 20)?;
                     store.root(scan_id)
@@ -369,6 +414,7 @@ impl App {
                 self.cleanup_items = report.recommendations;
                 self.cleanup_selected = vec![false; self.cleanup_items.len()];
                 self.cleanup_selection = 0;
+                self.cleanup_loaded = true;
                 self.sort_cleanup();
                 self.screen = Screen::Cleanup;
                 self.status = if report.issues.is_empty() {
@@ -407,16 +453,25 @@ impl App {
                 moved_paths,
                 failed,
             } => {
-                self.screen = Screen::Cleanup;
                 self.status = format!("Moved {moved} item(s) to trash; {} failed", failed.len());
-                self.history = failed;
                 // Drop what was just trashed so it is not listed (or re-applied) again.
                 let mut kept = Vec::with_capacity(self.cleanup_items.len());
+                let mut freed: u64 = 0;
                 for item in std::mem::take(&mut self.cleanup_items) {
-                    if !moved_paths.contains(&item.path) {
+                    if moved_paths.contains(&item.path) {
+                        freed = freed.saturating_add(item.allocated_bytes.unwrap_or(0));
+                    } else {
                         kept.push(item);
                     }
                 }
+                self.notice = Some(format!(
+                    "Moved {moved} item(s) to the system trash.\nFreed about {}.\n{} item(s) failed.\n\nNothing was rescanned; press R in Cleanup to scan again.",
+                    format_bytes(u128::from(freed)),
+                    failed.len()
+                ));
+                self.history = failed;
+                self.screen = Screen::CleanupDone;
+                self.refresh_drives();
                 self.cleanup_items = kept;
                 self.cleanup_selected = vec![false; self.cleanup_items.len()];
                 self.cleanup_selection = self
@@ -513,6 +568,8 @@ impl App {
     }
 
     fn handle_key(&mut self, key: KeyEvent) -> Result<()> {
+        // Keyboard input brings the view back to the selection.
+        self.scroll_off.set(None);
         if self.screen == Screen::Welcome {
             self.screen = Screen::Menu;
             return Ok(());
@@ -574,6 +631,10 @@ impl App {
                     self.status = "Cleanup cancelled; no files were changed.".to_owned();
                 }
             },
+            Screen::CleanupDone => {
+                self.screen = Screen::Cleanup;
+                self.notice = None;
+            }
             Screen::Duplicates => self.handle_duplicate_key(key),
             Screen::ConfirmDuplicate => match key.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') => self.start_duplicate_apply(),
@@ -599,44 +660,96 @@ impl App {
             KeyCode::Down => self.menu_selection = (self.menu_selection + 1).min(6),
             KeyCode::Enter => match self.menu_selection {
                 0 => {
-                    self.drives = mounted_filesystems();
+                    self.refresh_drives();
                     self.drive_selection = 0;
                     self.screen = Screen::Drives;
                 }
                 1 => self.open_directory_picker()?,
-                2 => self.start_cleanup(),
+                2 => self.open_cleanup(),
                 3 => self.start_duplicates()?,
-                4 => {
-                    let store = Store::open(self.analyzer.database_path())?;
-                    self.history = store
-                        .scans()?
-                        .into_iter()
-                        .map(|(id, root, started, status)| {
-                            format!(
-                                "#{id} {status} {} {}",
-                                chrono::DateTime::from_timestamp(started, 0)
-                                    .map(|date| date.to_rfc3339())
-                                    .unwrap_or_default(),
-                                display_path(&root)
-                            )
-                        })
-                        .collect();
-                    self.history.extend(store.history()?.into_iter().map(
-                        |(path, action, bytes, result)| {
-                            format!(
-                                "{action} {} {} ({result})",
-                                format_bytes(bytes as u128),
-                                display_path(&path)
-                            )
-                        },
-                    ));
-                    self.screen = Screen::History;
-                }
+                4 => self.open_history()?,
                 5 => self.screen = Screen::Settings,
                 _ => self.should_exit = true,
             },
             KeyCode::Char('q') | KeyCode::Esc => self.should_exit = true,
             _ => {}
+        }
+        Ok(())
+    }
+
+    /// Opens Smart Cleanup, reusing the earlier result instead of rescanning.
+    fn open_cleanup(&mut self) {
+        if self.cleanup_loaded {
+            self.screen = Screen::Cleanup;
+        } else {
+            self.start_cleanup();
+        }
+    }
+
+    fn open_history(&mut self) -> Result<()> {
+        let store = Store::open(self.analyzer.database_path())?;
+        self.history = store
+            .scans()?
+            .into_iter()
+            .map(|(id, root, started, status)| {
+                format!(
+                    "#{id} {status} {} {}",
+                    chrono::DateTime::from_timestamp(started, 0)
+                        .map(|date| date.to_rfc3339())
+                        .unwrap_or_default(),
+                    display_path(&root)
+                )
+            })
+            .collect();
+        self.history.extend(
+            store
+                .history()?
+                .into_iter()
+                .map(|(path, action, bytes, result)| {
+                    format!(
+                        "{action} {} {} ({result})",
+                        format_bytes(bytes as u128),
+                        display_path(&path)
+                    )
+                }),
+        );
+        self.screen = Screen::History;
+        Ok(())
+    }
+
+    /// Switches to a top tab (0 Home .. 5 Settings), as when it is clicked.
+    fn open_tab(&mut self, tab: usize) -> Result<()> {
+        if matches!(
+            self.screen,
+            Screen::Welcome
+                | Screen::Scanning
+                | Screen::ConfirmCleanup
+                | Screen::ConfirmDuplicate
+                | Screen::PathInput
+        ) {
+            return Ok(());
+        }
+        self.notice = None;
+        match tab {
+            0 => self.screen = Screen::Menu,
+            1 => {
+                if self.scan_id.is_some() && !self.path_stack.is_empty() {
+                    self.screen = Screen::Results;
+                } else {
+                    self.refresh_drives();
+                    self.screen = Screen::Drives;
+                }
+            }
+            2 => self.open_cleanup(),
+            3 => {
+                if self.duplicate_report.is_some() {
+                    self.screen = Screen::Duplicates;
+                } else {
+                    self.start_duplicates()?;
+                }
+            }
+            4 => self.open_history()?,
+            _ => self.screen = Screen::Settings,
         }
         Ok(())
     }
@@ -800,6 +913,7 @@ impl App {
 
     fn handle_cleanup_key(&mut self, key: KeyEvent) {
         match key.code {
+            KeyCode::Char('r') | KeyCode::Char('R') => self.start_cleanup(),
             KeyCode::Up => self.cleanup_selection = self.cleanup_selection.saturating_sub(1),
             KeyCode::Down => {
                 self.cleanup_selection =
@@ -945,10 +1059,47 @@ impl App {
         Ok(())
     }
 
-    fn handle_mouse(&mut self, row: u16, button: MouseButton) -> Result<()> {
+    /// Mouse wheel: scrolls the view without moving the selection where the
+    /// list has a scrollbar; elsewhere it steps the selection.
+    fn handle_wheel(&mut self, up: bool) -> Result<()> {
+        let len = match self.screen {
+            Screen::Results => self.entries.len(),
+            Screen::Cleanup => self.cleanup_items.len(),
+            Screen::Drives => self.drives.len(),
+            Screen::DirectoryPicker => self.directory_picker_entries.len(),
+            Screen::Duplicates | Screen::Menu => {
+                let code = if up { KeyCode::Up } else { KeyCode::Down };
+                return self.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+            }
+            _ => return Ok(()),
+        };
+        let current = self.scroll_off.get().unwrap_or(self.hit.get().2);
+        let next = if up {
+            current.saturating_sub(3)
+        } else {
+            (current + 3).min(len.saturating_sub(1))
+        };
+        self.scroll_off.set(Some(next));
+        Ok(())
+    }
+
+    fn handle_mouse(&mut self, col: u16, row: u16, button: MouseButton) -> Result<()> {
         if button != MouseButton::Left {
             return Ok(());
         }
+        if row == 0 {
+            let tab = self
+                .tab_hits
+                .get()
+                .iter()
+                .position(|&(start, end)| end > start && col >= start && col < end);
+            if let Some(tab) = tab {
+                self.scroll_off.set(None);
+                return self.open_tab(tab);
+            }
+            return Ok(());
+        }
+        self.scroll_off.set(None);
         let (top, per, first) = self.hit.get();
         if per == 0 || row < top {
             return Ok(());
@@ -960,8 +1111,12 @@ impl App {
                 self.handle_menu_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))?;
             }
             Screen::Drives if !self.drives.is_empty() => {
-                self.drive_selection = index.min(self.drives.len() - 1);
-                self.handle_drive_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+                let index = index.min(self.drives.len() - 1);
+                if index == self.drive_selection {
+                    self.handle_drive_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+                } else {
+                    self.drive_selection = index;
+                }
             }
             Screen::DirectoryPicker if !self.directory_picker_entries.is_empty() => {
                 self.directory_picker_selection =
@@ -977,8 +1132,12 @@ impl App {
                 }
             }
             Screen::Results if !self.entries.is_empty() => {
-                self.entry_selection = index.min(self.entries.len() - 1);
-                self.handle_result_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))?;
+                let index = index.min(self.entries.len() - 1);
+                if index == self.entry_selection {
+                    self.handle_result_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))?;
+                } else {
+                    self.entry_selection = index;
+                }
             }
             Screen::Cleanup if !self.cleanup_items.is_empty() => {
                 self.cleanup_selection = index.min(self.cleanup_items.len() - 1);
@@ -1073,6 +1232,7 @@ pub fn run() -> Result<()> {
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
     let mut app = App::new()?;
+    app.refresh_bench();
     run_loop(&mut terminal, &mut app)
 }
 
@@ -1085,6 +1245,7 @@ fn run_loop(terminal: &mut AppTerminal, app: &mut App) -> Result<()> {
         }
         app.poll_background();
         app.sample_speed();
+        app.tick();
         terminal.draw(|frame| draw::draw(frame, app))?;
         if event::poll(Duration::from_millis(100))? {
             match event::read()? {
@@ -1092,30 +1253,13 @@ fn run_loop(terminal: &mut AppTerminal, app: &mut App) -> Result<()> {
                     app.handle_key(key)?
                 }
                 Event::Mouse(mouse) if let MouseEventKind::Down(MouseButton::Left) = mouse.kind => {
-                    app.handle_mouse(mouse.row, MouseButton::Left)?
+                    app.handle_mouse(mouse.column, mouse.row, MouseButton::Left)?
                 }
-                Event::Mouse(mouse)
-                    if matches!(
-                        mouse.kind,
-                        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
-                    ) =>
-                {
-                    let code = if matches!(mouse.kind, MouseEventKind::ScrollUp) {
-                        KeyCode::Up
-                    } else {
-                        KeyCode::Down
-                    };
-                    if matches!(
-                        app.screen,
-                        Screen::Results
-                            | Screen::Cleanup
-                            | Screen::Duplicates
-                            | Screen::Menu
-                            | Screen::Drives
-                            | Screen::DirectoryPicker
-                    ) {
-                        app.handle_key(KeyEvent::new(code, KeyModifiers::NONE))?;
-                    }
+                Event::Mouse(mouse) if matches!(mouse.kind, MouseEventKind::ScrollUp) => {
+                    app.handle_wheel(true)?
+                }
+                Event::Mouse(mouse) if matches!(mouse.kind, MouseEventKind::ScrollDown) => {
+                    app.handle_wheel(false)?
                 }
                 Event::Resize(_, _) => {}
                 _ => {}
@@ -1170,6 +1314,12 @@ mod tests {
             status: "Ready".to_owned(),
             should_exit: false,
             hit: std::cell::Cell::new((0, 0, 0)),
+            tab_hits: std::cell::Cell::new([(0, 0); 6]),
+            scroll_off: std::cell::Cell::new(None),
+            cleanup_loaded: false,
+            notice: None,
+            drives_at: Instant::now(),
+            bench: BenchView::default(),
             speed_history: Vec::new(),
             last_sample: Instant::now(),
             last_files: 0,
@@ -1343,5 +1493,79 @@ mod tests {
         assert!(text.contains("Treemap"));
         assert!(text.contains("item0"));
         assert!(text.contains("Total size"));
+    }
+
+    fn results_app(fixture: &tempfile::TempDir) -> App {
+        let mut app = test_app(fixture.path().join("index.sqlite3"));
+        app.entries = (0..40)
+            .map(|i| IndexedChild {
+                row_id: i,
+                path: PathBuf::from(format!("/demo/item{i}")),
+                name: format!("item{i}"),
+                kind: EntryKind::File,
+                logical_bytes: 1000 - i as u64,
+                allocated_bytes: None,
+                modified_unix: None,
+                files: 1,
+                directories: 0,
+                file_identity: None,
+                link_count: None,
+            })
+            .collect();
+        app.path_stack = vec![PathBuf::from("/demo")];
+        app.screen = Screen::Results;
+        app
+    }
+
+    #[test]
+    fn wheel_scrolls_the_view_without_moving_the_selection() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        let mut app = results_app(&fixture);
+        app.entry_selection = 2;
+        let _ = screen_text(&app, 100, 20);
+        app.handle_wheel(false).expect("wheel");
+        assert_eq!(app.entry_selection, 2);
+        assert_eq!(app.scroll_off.get(), Some(3));
+        let text = screen_text(&app, 100, 20);
+        assert!(text.contains("item10"));
+        app.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+            .expect("key");
+        assert_eq!(app.entry_selection, 3);
+        assert_eq!(app.scroll_off.get(), None);
+    }
+
+    #[test]
+    fn clicking_a_top_tab_switches_screen_and_second_click_is_needed_to_open_rows() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        let mut app = results_app(&fixture);
+        let _ = screen_text(&app, 120, 30);
+        let hits = app.tab_hits.get();
+        assert!(hits.iter().all(|&(start, end)| end > start));
+        // Settings is the sixth tab.
+        app.handle_mouse(hits[5].0, 0, MouseButton::Left)
+            .expect("click");
+        assert_eq!(app.screen, Screen::Settings);
+        app.handle_mouse(hits[0].0, 0, MouseButton::Left)
+            .expect("click");
+        assert_eq!(app.screen, Screen::Menu);
+        // Cleanup tab without a prior scan would start one; with a cached result it must not.
+        app.cleanup_loaded = true;
+        app.handle_mouse(hits[2].0, 0, MouseButton::Left)
+            .expect("click");
+        assert_eq!(app.screen, Screen::Cleanup);
+        assert!(app.task_rx.is_none());
+    }
+
+    #[test]
+    fn first_click_selects_a_result_row_without_opening_it() {
+        let fixture = tempfile::tempdir().expect("fixture");
+        let mut app = results_app(&fixture);
+        let _ = screen_text(&app, 120, 30);
+        let (top, per, first) = app.hit.get();
+        assert!(per > 0);
+        app.handle_mouse(5, top + per * 2, MouseButton::Left)
+            .expect("click");
+        assert_eq!(app.entry_selection, first + 2);
+        assert_eq!(app.screen, Screen::Results);
     }
 }

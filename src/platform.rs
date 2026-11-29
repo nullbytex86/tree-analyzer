@@ -1,4 +1,4 @@
-﻿use std::ffi::{OsStr, OsString};
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -139,15 +139,40 @@ pub fn is_within(path: &Path, root: &Path) -> bool {
 pub fn is_reparse_or_symlink(path: &Path) -> Result<bool> {
     let metadata = std::fs::symlink_metadata(path)
         .with_context(|| format!("cannot inspect {}", path.display()))?;
+    Ok(is_reparse_metadata(&metadata))
+}
+
+/// Symlink / reparse-point check from metadata that was already read (no extra syscall).
+pub fn is_reparse_metadata(metadata: &std::fs::Metadata) -> bool {
     let is_symlink = metadata.file_type().is_symlink();
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        Ok(is_symlink || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+        is_symlink || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
     }
     #[cfg(not(windows))]
-    Ok(is_symlink)
+    is_symlink
+}
+
+/// File identity using already-read metadata where the platform allows it.
+/// On Unix this is byte-for-byte what `file_identity` returns, minus one `stat`.
+pub fn file_identity_from(path: &Path, metadata: &std::fs::Metadata) -> Option<Vec<u8>> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let _ = path;
+        let mut bytes = Vec::with_capacity(17);
+        bytes.push(0);
+        bytes.extend_from_slice(&metadata.dev().to_le_bytes());
+        bytes.extend_from_slice(&metadata.ino().to_le_bytes());
+        Some(bytes)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        file_identity(path)
+    }
 }
 
 pub fn has_reparse_component(path: &Path) -> bool {
@@ -314,6 +339,19 @@ pub fn file_link_count(path: &Path, metadata: &std::fs::Metadata) -> Option<u64>
 mod tests {
     #[cfg(target_os = "linux")]
     use super::{Path, is_protected_path};
+
+    #[test]
+    fn identity_from_metadata_matches_identity_lookup() {
+        let dir = tempfile::tempdir().expect("fixture");
+        let file = dir.path().join("a.txt");
+        std::fs::write(&file, b"x").expect("write");
+        let metadata = std::fs::symlink_metadata(&file).expect("meta");
+        assert_eq!(
+            super::file_identity_from(&file, &metadata),
+            super::file_identity(&file)
+        );
+        assert!(!super::is_reparse_metadata(&metadata));
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

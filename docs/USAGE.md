@@ -1,4 +1,4 @@
-# Usage
+﻿# Usage
 
 Run `tree-analyzer` with no arguments to open the TUI.
 
@@ -17,7 +17,7 @@ Run `tree-analyzer` with no arguments to open the TUI.
 
 | Key | Action |
 |---|---|
-| `Up` / `Down`, mouse wheel | Move |
+| `Up` / `Down` | Move |
 | `Enter` / `Backspace` | Open / go to parent |
 | `S` | Scan the selected folder |
 | `P` | Type a path |
@@ -28,7 +28,7 @@ Run `tree-analyzer` with no arguments to open the TUI.
 | `Y` | Confirm a pending action (anything else cancels) |
 | `Esc` | Back / quit |
 
-Clicking tabs, menu items, drives, folders and cleanup items works with the mouse.
+Clicking works for the top tabs, menu items, drives, folders and cleanup items (in Explorer and Drives the first click selects, a second click opens). The mouse wheel scrolls the list without moving the selection; any key returns to it. `R` in Cleanup rescans; reopening Cleanup otherwise reuses the last result. The Home screen shows a Benchmark panel: rescan the same folder after an update to see the speed change.
 
 ## Command line
 

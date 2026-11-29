@@ -1,13 +1,25 @@
-# Changelog
+﻿# Changelog
 
 All notable changes are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [1.1.4]
+
+### Added
+- The top tabs are clickable. Smart Cleanup and Duplicates reopen their earlier result instead of rescanning; `R` in Cleanup rescans on purpose.
+- A "Cleanup finished" dialog after moving items to the trash, with the count and the space freed. Nothing is rescanned.
+- The Storage panel refreshes every ~2 s and shows used and free space per drive.
+- A Benchmark panel on Home. Each scan of 2,000+ entries stores its speed locally (SQLite, no network). After an update, rescan the same folder and the panel shows the change versus the previous version.
+- In Explorer and Drives, the first click selects a row and a second click on it opens it.
+
+### Changed
+- The mouse wheel scrolls the list without moving the selection. A key press brings the view back to the selection.
+- Faster scanner: one `stat` per entry instead of three or four, fewer lock operations, and per-folder totals written once per batch instead of once per file. Measured on Windows (`C:\Program Files`, about 420k entries, same machine): 20.3 s to 16.1 s, about 21% faster. Linux gets the same savings, but they were not measured there.
 ## [1.1.3]
 
 ### Added
 - Scrollbars on the Explorer, Cleanup and Duplicates lists, plus a `position/total` counter in Cleanup, so you can see how far down the list you are.
 - Cleanup sorting: `S` cycles largest, smallest, risk and path. The default is largest first. Checked items and the highlight follow their item.
-- `PgUp` / `PgDn` (±10), `Home` and `End` in Cleanup.
+- `PgUp` / `PgDn` (Â±10), `Home` and `End` in Cleanup.
 
 ## [1.1.2]
 
@@ -51,5 +63,5 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 - User-level installers, SHA-256 checksums, CI on Windows and Linux, MIT license.
 
 ### Fixed
-- Garbled characters (`Â·`, `â€º`) in TUI and CLI output caused by double-encoded UTF-8 string literals.
+- Garbled characters (`Ă‚Â·`, `Ă˘â‚¬Âş`) in TUI and CLI output caused by double-encoded UTF-8 string literals.
 - Windows extended-path prefix (`\\?\`) no longer shown to users.

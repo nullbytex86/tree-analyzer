@@ -8,12 +8,14 @@ use crossbeam_channel::{Receiver, Sender, bounded};
 use ignore::{WalkBuilder, WalkState};
 
 use crate::model::{EntryKind, ScanProgress, ScanSummary};
+#[cfg(windows)]
+use crate::platform::is_reparse_or_symlink;
 use crate::platform::{
-    display_path, file_identity, file_link_count, is_reparse_or_symlink, path_to_bytes,
+    display_path, file_identity_from, file_link_count, is_reparse_metadata, path_to_bytes,
 };
 use crate::store::{IndexedEntry, Store, checked_epoch_seconds};
 
-const BATCH_SIZE: usize = 512;
+const BATCH_SIZE: usize = 2048;
 
 enum ScanMessage {
     Entry(IndexedEntry),
@@ -52,6 +54,7 @@ impl Analyzer {
         cancel: Arc<AtomicBool>,
         progress_sender: Option<Sender<ScanProgress>>,
     ) -> Result<(i64, ScanSummary)> {
+        let started = std::time::Instant::now();
         let metadata = std::fs::symlink_metadata(root)
             .with_context(|| format!("cannot inspect scan root {}", root.display()))?;
         if is_reparse_or_symlink(root)? || !metadata.is_dir() {
@@ -62,7 +65,7 @@ impl Analyzer {
             .with_context(|| format!("cannot resolve scan root {}", root.display()))?;
         let mut store = Store::open(&self.database_path)?;
         let scan_id = store.start_scan(&root, checked_epoch_seconds())?;
-        let (sender, receiver) = bounded::<ScanMessage>(2048);
+        let (sender, receiver) = bounded::<ScanMessage>(8192);
         let progress = Arc::new(ProgressState::default());
         let walker = start_walker(
             root.clone(),
@@ -108,6 +111,17 @@ impl Analyzer {
             return Ok((scan_id, summary));
         }
         summary = store.finalize_scan(scan_id, &root, summary, checked_epoch_seconds())?;
+        // Best effort: a failed benchmark note must never fail a finished scan.
+        let _ = store.record_benchmark(&crate::store::BenchRecord {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            os: std::env::consts::OS.to_owned(),
+            root: root.clone(),
+            entries: progress.entries.load(Ordering::Relaxed),
+            files: summary.files,
+            millis: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            workers: self.workers as u64,
+            recorded_at: checked_epoch_seconds(),
+        });
         Ok((scan_id, summary))
     }
 }
@@ -125,9 +139,9 @@ struct ProgressState {
 
 impl ProgressState {
     fn increment(counter: &AtomicU64, value: u64) {
-        let _ = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
-            current.checked_add(value)
-        });
+        // A single relaxed fetch_add; u64 counters cannot realistically overflow, and this
+        // avoids a compare-and-swap retry loop that contends across every worker thread.
+        counter.fetch_add(value, Ordering::Relaxed);
     }
 
     fn snapshot(&self) -> ScanProgress {
@@ -155,17 +169,21 @@ fn start_walker(
             .threads(workers)
             .follow_links(false)
             .standard_filters(false)
-            .hidden(false)
-            .filter_entry(|entry| {
-                !entry.file_type().is_some_and(|kind| kind.is_dir())
-                    || !is_reparse_or_symlink(entry.path()).unwrap_or(true)
-            });
+            .hidden(false);
+        // Windows junctions report as directories, so they need an explicit check. On Unix the
+        // walker never follows symlinks and `d_type` already says "symlink", so skip the stat.
+        #[cfg(windows)]
+        builder.filter_entry(|entry| {
+            !entry.file_type().is_some_and(|kind| kind.is_dir())
+                || !is_reparse_or_symlink(entry.path()).unwrap_or(true)
+        });
         let visitor_root = root.clone();
         builder.build_parallel().run(|| {
             let sender = sender.clone();
             let cancel = cancel.clone();
             let progress = progress.clone();
             let root = visitor_root.clone();
+            let mut seen = 0u32;
             Box::new(move |entry| {
                 if cancel.load(Ordering::Relaxed) {
                     return WalkState::Quit;
@@ -178,7 +196,12 @@ fn start_walker(
                     }
                 };
                 let path = entry.into_path();
-                if let Ok(mut current) = progress.current_path.lock() {
+                // The "current path" is only a display hint: refresh it occasionally instead of
+                // locking a shared mutex and cloning a path for every single entry.
+                seen = seen.wrapping_add(1);
+                if seen.is_multiple_of(256)
+                    && let Ok(mut current) = progress.current_path.lock()
+                {
                     *current = Some(path.clone());
                 }
                 match indexed_entry(&path, &root) {
@@ -219,7 +242,7 @@ fn start_walker(
 fn indexed_entry(path: &Path, root: &Path) -> Result<IndexedEntry> {
     let metadata = std::fs::symlink_metadata(path)
         .with_context(|| format!("cannot inspect {}", display_path(path)))?;
-    let is_reparse = is_reparse_or_symlink(path)?;
+    let is_reparse = is_reparse_metadata(&metadata);
     let kind = if is_reparse {
         EntryKind::Symlink
     } else if metadata.is_dir() {
@@ -261,7 +284,7 @@ fn indexed_entry(path: &Path, root: &Path) -> Result<IndexedEntry> {
         },
         modified_unix,
         file_identity: if kind == EntryKind::File {
-            file_identity(path)
+            file_identity_from(path, &metadata)
         } else {
             None
         },
