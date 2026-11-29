@@ -1,0 +1,18 @@
+# Template only; not submitted. WinGet requires split version/installer/locale manifests at submission time (use `wingetcreate`).
+PackageIdentifier: IceKid.TreeAnalyzer
+PackageVersion: 1.0.0
+PackageName: Tree Analyzer
+Publisher: Tree Analyzer contributors
+License: MIT
+ShortDescription: Fast, safety-focused terminal disk analyzer and cleaner
+Installers:
+  - Architecture: x64
+    InstallerType: zip
+    NestedInstallerType: portable
+    NestedInstallerFiles:
+      - RelativeFilePath: tree-analyzer.exe
+        PortableCommandAlias: tree-analyzer
+    InstallerUrl: https://github.com/icekid-code/tree-analyzer/releases/download/v1.0.0/tree-analyzer-windows-x86_64.zip
+    InstallerSha256: REPLACE_SHA256
+ManifestType: singleton
+ManifestVersion: 1.6.0

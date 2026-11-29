@@ -1,0 +1,94 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: tree-analyzer-windows-x86_64.zip
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            archive: tree-analyzer-linux-x86_64.tar.gz
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --release --target ${{ matrix.target }}
+      - run: cargo build --release --target ${{ matrix.target }}
+      - name: Package Windows archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP "tree-analyzer-release"
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/tree-analyzer.exe" $stage
+          Copy-Item install.ps1, uninstall.ps1, README.md, SECURITY.md, LICENSE, CHANGELOG.md $stage
+          $archive = Join-Path $env:RUNNER_TEMP "${{ matrix.archive }}"
+          Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $archive -Force
+          $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  ${{ matrix.archive }}" | Set-Content -Encoding ascii "$archive.sha256"
+      - name: Package Linux archive
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          stage="$RUNNER_TEMP/tree-analyzer-release"
+          mkdir -p "$stage"
+          install -m 755 "target/${{ matrix.target }}/release/tree-analyzer" "$stage/tree-analyzer"
+          install -m 755 install.sh uninstall.sh "$stage/"
+          install -m 644 README.md SECURITY.md LICENSE CHANGELOG.md "$stage/"
+          tar -czf "$RUNNER_TEMP/${{ matrix.archive }}" -C "$stage" .
+          cd "$RUNNER_TEMP"
+          sha256sum "${{ matrix.archive }}" > "${{ matrix.archive }}.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tree-analyzer-${{ matrix.target }}
+          path: |
+            ${{ runner.temp }}/${{ matrix.archive }}
+            ${{ runner.temp }}/${{ matrix.archive }}.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Combine checksums
+        run: |
+          cd dist
+          cat *.sha256 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="release-notes/${GITHUB_REF_NAME}.md"
+          if [ ! -f "$notes" ]; then notes=""; fi
+          flags=""
+          case "$GITHUB_REF_NAME" in *-*) flags="--prerelease" ;; esac
+          if [ -n "$notes" ]; then
+            gh release create "$GITHUB_REF_NAME" dist/* --title "Tree Analyzer $GITHUB_REF_NAME" --notes-file "$notes" $flags
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --title "Tree Analyzer $GITHUB_REF_NAME" --generate-notes $flags
+          fi

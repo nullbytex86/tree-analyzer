@@ -1,0 +1,4 @@
+/target/
+/decisions.tsv
+/graphify-out/
+/.graphifyignore

@@ -1,0 +1,26 @@
+pkgname=tree-analyzer
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Fast, safety-focused terminal disk analyzer and cleaner"
+arch=('x86_64')
+url="https://github.com/icekid-code/tree-analyzer"
+license=('MIT')
+makedepends=('cargo')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('REPLACE_SHA256')
+
+build() {
+  cd "$pkgname-$pkgver"
+  cargo build --release --locked
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  cargo test --release --locked
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 target/release/tree-analyzer "$pkgdir/usr/bin/tree-analyzer"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
