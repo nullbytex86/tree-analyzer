@@ -7,7 +7,10 @@ use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Sparkline, Wrap};
+use ratatui::widgets::{
+    Block, BorderType, Borders, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
+    Sparkline, Wrap,
+};
 
 use super::{App, Screen};
 use crate::cli::format_bytes;
@@ -201,6 +204,8 @@ fn hints(screen: Screen) -> &'static [(&'static str, &'static str)] {
             ("↑/↓", "select"),
             ("Space", "toggle"),
             ("A", "all eligible"),
+            ("S", "sort"),
+            ("PgUp/Dn", "page"),
             ("Enter", "apply…"),
             ("O", "reveal"),
             ("Esc", "back"),
@@ -1018,6 +1023,14 @@ fn draw_table(frame: &mut Frame<'_>, area: Rect, app: &App) {
     let visible = usize::from(list.height).max(1);
     let start = window(app.entries.len(), app.entry_selection, visible);
     app.hit.set((list.y, 1, start));
+    scrollbar(
+        frame,
+        inner,
+        list.y,
+        list.height,
+        app.entries.len(),
+        app.entry_selection,
+    );
     let mut lines = Vec::new();
     for (index, entry) in app.entries.iter().enumerate().skip(start).take(visible) {
         let selected = index == app.entry_selection;
@@ -1255,12 +1268,24 @@ fn draw_cleanup(frame: &mut Frame<'_>, area: Rect, app: &App) {
         draw_cleanup_detail(frame, rows[1], app);
         (rows[0], None)
     };
-    let block = panel("Smart Cleanup · suggestions only", ACCENT, ascii).title_bottom(Line::from(
-        Span::styled(
+    let position = if app.cleanup_items.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " {}/{} · sort: {} ",
+            app.cleanup_selection + 1,
+            app.cleanup_items.len(),
+            app.cleanup_sort.label()
+        )
+    };
+    let block = panel("Smart Cleanup · suggestions only", ACCENT, ascii)
+        .title_bottom(Line::from(Span::styled(
             " nothing changes until you confirm ",
             Style::default().fg(MUTED),
-        ),
-    ));
+        )))
+        .title_bottom(
+            Line::from(Span::styled(position, Style::default().fg(ACCENT2))).right_aligned(),
+        );
     let inner = block.inner(list_area);
     frame.render_widget(block, list_area);
     if app.cleanup_items.is_empty() {
@@ -1282,6 +1307,14 @@ fn draw_cleanup(frame: &mut Frame<'_>, area: Rect, app: &App) {
         let visible = usize::from(inner.height).saturating_sub(1).max(1);
         let start = window(app.cleanup_items.len(), app.cleanup_selection, visible);
         app.hit.set((inner.y + 1, 1, start));
+        scrollbar(
+            frame,
+            inner,
+            inner.y + 1,
+            inner.height.saturating_sub(1),
+            app.cleanup_items.len(),
+            app.cleanup_selection,
+        );
         let path_w = usize::from(inner.width).saturating_sub(34);
         let mut lines = vec![Line::styled(
             format!("{:<5}{:<11}{:>11}  Path", "", "Risk", "Recoverable"),
@@ -1508,6 +1541,14 @@ fn draw_duplicates(frame: &mut Frame<'_>, area: Rect, app: &App) {
         frame.render_widget(block, ga);
         let visible = usize::from(inner.height).max(1);
         let start = window(report.groups.len(), index, visible);
+        scrollbar(
+            frame,
+            inner,
+            inner.y,
+            inner.height,
+            report.groups.len(),
+            index,
+        );
         let lines = report
             .groups
             .iter()
@@ -1805,6 +1846,32 @@ fn centered(width: u16, height: u16, area: Rect) -> Rect {
 }
 
 /// First visible row so that `sel` stays in view, roughly centred.
+/// Draws a vertical scrollbar on the panel's right border column, beside `inner`.
+/// Only shown when the list is longer than the visible rows.
+fn scrollbar(frame: &mut Frame, inner: Rect, rows_y: u16, rows_h: u16, len: usize, sel: usize) {
+    if rows_h == 0 || len <= usize::from(rows_h) {
+        return;
+    }
+    let area = Rect {
+        x: inner.x + inner.width,
+        y: rows_y,
+        width: 1,
+        height: rows_h,
+    };
+    let mut state = ScrollbarState::new(len.saturating_sub(1)).position(sel);
+    frame.render_stateful_widget(
+        Scrollbar::new(ScrollbarOrientation::VerticalRight)
+            .begin_symbol(None)
+            .end_symbol(None)
+            .track_symbol(Some("│"))
+            .thumb_symbol("█")
+            .track_style(Style::default().fg(MUTED))
+            .thumb_style(Style::default().fg(ACCENT)),
+        area,
+        &mut state,
+    );
+}
+
 fn window(len: usize, sel: usize, rows: usize) -> usize {
     if rows == 0 || len <= rows {
         0

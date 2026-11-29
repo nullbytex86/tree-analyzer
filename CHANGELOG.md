@@ -2,6 +2,13 @@
 
 All notable changes are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [1.1.3]
+
+### Added
+- Scrollbars on the Explorer, Cleanup and Duplicates lists, plus a `position/total` counter in Cleanup, so you can see how far down the list you are.
+- Cleanup sorting: `S` cycles largest, smallest, risk and path. The default is largest first. Checked items and the highlight follow their item.
+- `PgUp` / `PgDn` (±10), `Home` and `End` in Cleanup.
+
 ## [1.1.2]
 
 ### Fixed

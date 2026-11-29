@@ -23,6 +23,8 @@ Run `tree-analyzer` with no arguments to open the TUI.
 | `P` | Type a path |
 | `/` | Search |
 | `Space` | Toggle a cleanup item (only SAFE / LOW) |
+| `S` (in Cleanup) | Sort: largest, smallest, risk, path |
+| `PgUp` / `PgDn`, `Home` / `End` | Jump through long lists |
 | `Y` | Confirm a pending action (anything else cancels) |
 | `Esc` | Back / quit |
 

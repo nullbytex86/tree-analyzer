@@ -111,6 +111,7 @@ struct App {
     cleanup_items: Vec<CleanupAdvice>,
     cleanup_selected: Vec<bool>,
     cleanup_selection: usize,
+    cleanup_sort: CleanupSort,
     duplicate_report: Option<DuplicateReport>,
     duplicate_group: usize,
     duplicate_path: usize,
@@ -163,6 +164,7 @@ impl App {
             cleanup_items: Vec::new(),
             cleanup_selected: Vec::new(),
             cleanup_selection: 0,
+            cleanup_sort: CleanupSort::Largest,
             duplicate_report: None,
             duplicate_group: 0,
             duplicate_path: 0,
@@ -367,6 +369,7 @@ impl App {
                 self.cleanup_items = report.recommendations;
                 self.cleanup_selected = vec![false; self.cleanup_items.len()];
                 self.cleanup_selection = 0;
+                self.sort_cleanup();
                 self.screen = Screen::Cleanup;
                 self.status = if report.issues.is_empty() {
                     format!(
@@ -817,6 +820,18 @@ impl App {
                     }
                 }
             }
+            KeyCode::PageUp => self.cleanup_selection = self.cleanup_selection.saturating_sub(10),
+            KeyCode::PageDown => {
+                self.cleanup_selection =
+                    (self.cleanup_selection + 10).min(self.cleanup_items.len().saturating_sub(1))
+            }
+            KeyCode::Home => self.cleanup_selection = 0,
+            KeyCode::End => self.cleanup_selection = self.cleanup_items.len().saturating_sub(1),
+            KeyCode::Char('s') => {
+                self.cleanup_sort = self.cleanup_sort.next();
+                self.sort_cleanup();
+                self.status = format!("Sorted by {}", self.cleanup_sort.label());
+            }
             KeyCode::Char('a') => {
                 let select = self.cleanup_items.iter().zip(&self.cleanup_selected).any(
                     |(item, selected)| matches!(item.risk, Risk::Safe | Risk::Low) && !selected,
@@ -992,6 +1007,67 @@ impl App {
         self.last_sample = Instant::now();
     }
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CleanupSort {
+    Largest,
+    Smallest,
+    Risk,
+    Path,
+}
+
+impl CleanupSort {
+    fn next(self) -> Self {
+        match self {
+            Self::Largest => Self::Smallest,
+            Self::Smallest => Self::Risk,
+            Self::Risk => Self::Path,
+            Self::Path => Self::Largest,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Largest => "largest first",
+            Self::Smallest => "smallest first",
+            Self::Risk => "risk, then size",
+            Self::Path => "path",
+        }
+    }
+}
+
+impl App {
+    /// Re-sorts the cleanup list, keeping checkmarks and the highlighted item.
+    fn sort_cleanup(&mut self) {
+        let current = self
+            .cleanup_items
+            .get(self.cleanup_selection)
+            .map(|item| item.path.clone());
+        let size = |item: &CleanupAdvice| item.allocated_bytes.unwrap_or(0);
+        let rank = |risk: Risk| match risk {
+            Risk::Safe => 0,
+            Risk::Low => 1,
+            Risk::Review => 2,
+            Risk::Protected => 3,
+        };
+        let mut pairs: Vec<(CleanupAdvice, bool)> = std::mem::take(&mut self.cleanup_items)
+            .into_iter()
+            .zip(std::mem::take(&mut self.cleanup_selected))
+            .collect();
+        match self.cleanup_sort {
+            CleanupSort::Largest => pairs.sort_by_key(|(item, _)| std::cmp::Reverse(size(item))),
+            CleanupSort::Smallest => pairs.sort_by_key(|(item, _)| size(item)),
+            CleanupSort::Risk => {
+                pairs.sort_by_key(|(item, _)| (rank(item.risk), std::cmp::Reverse(size(item))))
+            }
+            CleanupSort::Path => pairs.sort_by(|(a, _), (b, _)| a.path.cmp(&b.path)),
+        }
+        (self.cleanup_items, self.cleanup_selected) = pairs.into_iter().unzip();
+        self.cleanup_selection = current
+            .and_then(|path| self.cleanup_items.iter().position(|item| item.path == path))
+            .unwrap_or(0);
+    }
+}
+
 pub fn run() -> Result<()> {
     let _guard = TerminalGuard::enter()?;
     let backend = CrosstermBackend::new(io::stdout());
@@ -1086,6 +1162,7 @@ mod tests {
             cleanup_items: Vec::new(),
             cleanup_selected: Vec::new(),
             cleanup_selection: 0,
+            cleanup_sort: CleanupSort::Largest,
             duplicate_report: None,
             duplicate_group: 0,
             duplicate_path: 0,
@@ -1164,6 +1241,39 @@ mod tests {
         let upper = KeyEvent::new(KeyCode::Char('A'), KeyModifiers::SHIFT);
         app.handle_key(upper).expect("key");
         assert_eq!(app.cleanup_selected, vec![true, true, false]);
+    }
+
+    #[test]
+    fn s_key_sorts_cleanup_by_size_and_keeps_selection_with_item() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = test_app(dir.path().join("index.sqlite"));
+        let advice = |name: &str, size: u64| crate::model::CleanupAdvice {
+            path: PathBuf::from(name),
+            logical_bytes: size,
+            allocated_bytes: Some(size),
+            risk: Risk::Safe,
+            reason: String::new(),
+            consequence: String::new(),
+            modified_unix: None,
+            file_identity: None,
+            link_count: None,
+        };
+        app.cleanup_items = vec![advice("b", 10), advice("a", 30), advice("c", 20)];
+        app.cleanup_selected = vec![true, false, false];
+        app.cleanup_selection = 0; // "b"
+        app.sort_cleanup();
+        let names: Vec<_> = app.cleanup_items.iter().map(|i| i.path.clone()).collect();
+        assert_eq!(
+            names,
+            vec![PathBuf::from("a"), PathBuf::from("c"), PathBuf::from("b")]
+        );
+        // The checkmark and the highlight followed "b".
+        assert_eq!(app.cleanup_selected, vec![false, false, true]);
+        assert_eq!(app.cleanup_selection, 2);
+        let s = KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE);
+        app.handle_cleanup_key(s); // Smallest
+        assert_eq!(app.cleanup_items[0].path, PathBuf::from("b"));
+        assert_eq!(app.cleanup_selected, vec![true, false, false]);
     }
 
     fn screen_text(app: &App, width: u16, height: u16) -> String {
