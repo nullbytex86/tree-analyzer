@@ -8,7 +8,6 @@ use crossbeam_channel::{Receiver, Sender, bounded};
 use ignore::{WalkBuilder, WalkState};
 
 use crate::model::{EntryKind, ScanProgress, ScanSummary};
-#[cfg(windows)]
 use crate::platform::is_reparse_or_symlink;
 use crate::platform::{
     display_path, file_identity_from, file_link_count, is_reparse_metadata, path_to_bytes,
