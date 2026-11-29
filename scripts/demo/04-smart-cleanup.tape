@@ -1,8 +1,8 @@
 Output docs/assets/04-smart-cleanup.gif
 Set Shell "powershell"
-Set FontSize 15
+Set FontSize 14
 Set Width 1200
-Set Height 720
+Set Height 560
 Set Padding 14
 Set Theme "Catppuccin Mocha"
 Set TypingSpeed 60ms
@@ -43,6 +43,7 @@ Enter
 Sleep 3s
 Escape
 Sleep 1500ms
+
 
 
 

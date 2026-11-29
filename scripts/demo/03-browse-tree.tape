@@ -1,8 +1,8 @@
 Output docs/assets/03-browse-tree.gif
 Set Shell "powershell"
-Set FontSize 15
+Set FontSize 14
 Set Width 1200
-Set Height 720
+Set Height 560
 Set Padding 14
 Set Theme "Catppuccin Mocha"
 Set TypingSpeed 60ms
@@ -38,6 +38,7 @@ Type "node"
 Sleep 1500ms
 Enter
 Sleep 2s
+
 
 
 

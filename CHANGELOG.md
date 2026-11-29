@@ -2,6 +2,23 @@
 
 All notable changes are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [1.1.0]
+
+### Added
+- Redesigned TUI in the style of btop and lazygit: truecolor palette, gradient usage bars, stat cards, readable tables and a distinct layout for every tab.
+- Squarified-style **treemap** in the Explorer, live files/s sparkline and animated progress while scanning, risk chips and reclaimable bars in Cleanup.
+- Mouse support across tabs, menu, drives, folders and cleanup items.
+- One-line installers that fetch the latest release, verify SHA-256 against `SHA256SUMS.txt` and add the program to `PATH`; `-Portable` / `--portable` for a no-install copy, `-Version` / `--version` to pin a release.
+- `docs/` index with Install, Usage, FAQ guides.
+
+### Changed
+- README rewritten: large hero GIF, shorter text, discreet "Demo data" caption, one-command install.
+- ARCHITECTURE moved to `docs/` and updated for the new TUI.
+- Demo GIFs re-recorded from the redesigned application.
+- Repository moved to `github.com/nullbytex86/tree-analyzer`; all links, packaging templates and the winget manifest (now `Nullbytex86.TreeAnalyzer`) updated.
+
+### Safety
+- No change: nothing is deleted automatically, items start unchecked, trash only with no permanent-delete fallback, and identity/size/mtime/link count are re-validated before acting.
 ## [1.0.0]
 
 ### Added

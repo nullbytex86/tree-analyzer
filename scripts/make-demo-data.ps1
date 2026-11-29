@@ -22,6 +22,11 @@ New-Blob "$h\Documents\budget.xlsx" 2 4 15
 New-Blob "$h\Pictures\album\IMG_0001.jpg" 8 5 60
 New-Blob "$h\Pictures\album\IMG_0001-copy.jpg" 8 5 60
 New-Blob "$h\Pictures\backup\IMG_0001.jpg" 8 5 60
+New-Blob "$h\Documents\archive\budget-2023.xlsx" 2 4 200
+New-Blob "$h\Downloads\budget.xlsx" 2 4 30
+New-Blob "$h\Documents\old\thesis-draft.docx" 6 3 90
+New-Blob "$h\Pictures\album\IMG_0002.jpg" 5 8 50
+New-Blob "$h\Pictures\backup\IMG_0002.jpg" 5 8 50
 New-Blob "$h\Downloads\setup-toolbox-1.2.exe" 60 6 300
 New-Blob "$h\Downloads\installer-old.msi" 40 7 400
 foreach ($i in 1..6) {
@@ -34,3 +39,4 @@ foreach ($i in 1..5) { New-Blob "$local\Google\Chrome\User Data\Default\Cache\da
 New-Blob "$local\NVIDIA\DXCache\shader_cache.bin" 30 80 120
 New-Blob "$local\CrashDumps\app.exe.4242.dmp" 25 81 70
 Write-Output "Demo profile created: $h"
+

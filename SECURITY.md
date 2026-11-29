@@ -20,7 +20,7 @@ Only the latest release receives security fixes.
 
 ## Reporting a vulnerability
 
-Please use GitHub's private vulnerability reporting: <https://github.com/icekid-code/tree-analyzer/security/advisories/new>. Include the affected version, platform, reproduction steps and impact. Do **not** attach personal scan databases or file listings. You can expect an acknowledgement within a few days.
+Please use GitHub's private vulnerability reporting: <https://github.com/nullbytex86/tree-analyzer/security/advisories/new>. Include the affected version, platform, reproduction steps and impact. Do **not** attach personal scan databases or file listings. You can expect an acknowledgement within a few days.
 
 ## Verification scope
 

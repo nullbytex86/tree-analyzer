@@ -1,10 +1,10 @@
 [package]
 name = "tree-analyzer"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 description = "A fast, safety-focused terminal disk analyzer and cleaner for Windows and Linux"
 license = "MIT"
-repository = "https://github.com/icekid-code/tree-analyzer"
+repository = "https://github.com/nullbytex86/tree-analyzer"
 readme = "README.md"
 keywords = ["disk-usage", "tui", "cleanup", "duplicates", "storage"]
 categories = ["command-line-utilities", "filesystem"]

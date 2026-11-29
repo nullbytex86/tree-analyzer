@@ -1,11 +1,11 @@
 {
   "version": "1.0.0",
   "description": "A fast, safety-focused terminal disk analyzer and cleaner",
-  "homepage": "https://github.com/icekid-code/tree-analyzer",
+  "homepage": "https://github.com/nullbytex86/tree-analyzer",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/icekid-code/tree-analyzer/releases/download/v1.0.0/tree-analyzer-windows-x86_64.zip",
+      "url": "https://github.com/nullbytex86/tree-analyzer/releases/download/v1.0.0/tree-analyzer-windows-x86_64.zip",
       "hash": "REPLACE_SHA256"
     }
   },
@@ -14,7 +14,7 @@
   "autoupdate": {
     "architecture": {
       "64bit": {
-        "url": "https://github.com/icekid-code/tree-analyzer/releases/download/v$version/tree-analyzer-windows-x86_64.zip"
+        "url": "https://github.com/nullbytex86/tree-analyzer/releases/download/v$version/tree-analyzer-windows-x86_64.zip"
       }
     }
   }

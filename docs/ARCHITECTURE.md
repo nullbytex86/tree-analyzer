@@ -41,11 +41,21 @@ The duplicate finder narrows candidates by file size, compares samples, then has
 
 ## TUI
 
-The TUI uses a timed welcome screen and a single event loop. Scan, cleanup discovery, and duplicate analysis run off the event loop. Large scans show current path, counters, elapsed time, throughput, and an indeterminate activity pulse rather than a false percentage. Directory pages are bounded at 1,000 entries. The result view provides selected-entry details and a top-20 ranking on wide terminals; compact terminals prioritize the listing and details.
+The TUI lives in `src/tui.rs` (state, input, background jobs) and `src/tui/draw.rs` (all rendering, ratatui 0.29, truecolor with a plain fallback). It runs a single event loop; scan, cleanup discovery and duplicate analysis run off the loop.
 
+Every screen has its own layout rather than a shared template:
+
+- **Home** - menu, storage summary, last scan, safety notes.
+- **Drives** - one gradient usage bar per mounted filesystem plus a detail panel.
+- **Scanning** - stat cards, an animated bar, a files/s sparkline (sampled every 250 ms) and the path being read. No false percentage.
+- **Explorer** - table with size bars, a squarified-style **treemap** (recursive split by cumulative size), top-20 and a details panel on wide terminals; compact terminals keep listing and details.
+- **Cleanup** - risk chips, reclaimable bars per class and a "Why this?" explanation.
+- **Duplicates**, **History**, **Settings** - cards, group list and copies, past scans, switches.
+
+Mouse hit-testing uses a draw-time cell (top row, rows per item, first index) so clicks map to the right item on every layout. Directory pages are bounded at 1,000 entries. `NO_COLOR` and the ASCII setting are honoured.
 ## Distribution and verification
 
-`install.ps1`/`uninstall.ps1` and `install.sh`/`uninstall.sh` manage user-level installation and PATH entries. GitHub Actions verifies Windows and Linux and builds x86_64 release archives with SHA-256 sidecars. Pushing a `v*` tag runs the release workflow, which tests, builds both archives and publishes a GitHub Release with `SHA256SUMS.txt`.
+`install.ps1` / `install.sh` are one-line installers: they fetch the latest release, verify its SHA-256 against `SHA256SUMS.txt`, install per user and add the folder to `PATH` (or unpack a portable copy). `uninstall.ps1` / `uninstall.sh` reverse exactly that. GitHub Actions verifies Windows and Linux and builds x86_64 release archives with SHA-256 sidecars. Pushing a `v*` tag runs the release workflow, which tests, builds both archives and publishes a GitHub Release with `SHA256SUMS.txt`.
 
 `examples/benchmark.rs` generates synthetic files in an automatically managed temporary directory and scans them into a temporary SQLite index. `scripts/benchmark.ps1` measures elapsed scan time, peak process working set, and progress-update gaps for the requested 10k/100k/1M sizes. The gap is a responsiveness proxy, not a rendered-frame-time measurement.
 

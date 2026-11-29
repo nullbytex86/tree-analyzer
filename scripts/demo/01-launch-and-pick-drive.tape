@@ -1,8 +1,8 @@
 Output docs/assets/01-launch-and-pick-drive.gif
 Set Shell "powershell"
-Set FontSize 15
+Set FontSize 14
 Set Width 1200
-Set Height 720
+Set Height 560
 Set Padding 14
 Set Theme "Catppuccin Mocha"
 Set TypingSpeed 60ms
@@ -31,6 +31,7 @@ Down
 Sleep 700ms
 Down
 Sleep 1500ms
+
 
 
 

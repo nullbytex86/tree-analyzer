@@ -1,8 +1,8 @@
 Output docs/assets/05-duplicates.gif
 Set Shell "powershell"
-Set FontSize 15
+Set FontSize 14
 Set Width 1200
-Set Height 720
+Set Height 560
 Set Padding 14
 Set Theme "Catppuccin Mocha"
 Set TypingSpeed 60ms
@@ -30,6 +30,7 @@ Right
 Sleep 1500ms
 Left
 Sleep 1500ms
+
 
 
 
