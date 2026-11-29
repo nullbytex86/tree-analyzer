@@ -139,17 +139,15 @@ pub fn is_within(path: &Path, root: &Path) -> bool {
 pub fn is_reparse_or_symlink(path: &Path) -> Result<bool> {
     let metadata = std::fs::symlink_metadata(path)
         .with_context(|| format!("cannot inspect {}", path.display()))?;
-    if metadata.file_type().is_symlink() {
-        return Ok(true);
-    }
+    let is_symlink = metadata.file_type().is_symlink();
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        Ok(metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+        Ok(is_symlink || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
     }
     #[cfg(not(windows))]
-    Ok(false)
+    Ok(is_symlink)
 }
 
 pub fn has_reparse_component(path: &Path) -> bool {

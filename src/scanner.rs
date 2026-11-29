@@ -458,7 +458,7 @@ mod tests {
                 .expect("Unix allocated size is available");
         let analyzer =
             Analyzer::open(fixture.path().join("index.sqlite3"), 2).expect("open database");
-        let (scan_id, summary) = analyzer
+        let (_scan_id, summary) = analyzer
             .scan(&root, Arc::new(AtomicBool::new(false)), None)
             .expect("scan hard-link fixture");
         assert!(summary.complete);
