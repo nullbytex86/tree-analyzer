@@ -72,8 +72,12 @@ enum TaskResult {
     Scan(std::result::Result<(i64, ScanSummary), String>),
     Cleanup(std::result::Result<CleanupScanReport, String>),
     Duplicates(std::result::Result<DuplicateReport, String>),
-    CleanupApplied { moved: usize, failed: Vec<String> },
-    DuplicateApplied(std::result::Result<(), String>),
+    CleanupApplied {
+        moved: usize,
+        moved_paths: Vec<PathBuf>,
+        failed: Vec<String>,
+    },
+    DuplicateApplied(std::result::Result<PathBuf, String>),
 }
 
 struct App {
@@ -395,15 +399,46 @@ impl App {
                 self.screen = Screen::Menu;
                 self.status = error;
             }
-            TaskResult::CleanupApplied { moved, failed } => {
+            TaskResult::CleanupApplied {
+                moved,
+                moved_paths,
+                failed,
+            } => {
                 self.screen = Screen::Cleanup;
                 self.status = format!("Moved {moved} item(s) to trash; {} failed", failed.len());
                 self.history = failed;
-                self.cleanup_selected.fill(false);
+                // Drop what was just trashed so it is not listed (or re-applied) again.
+                let mut kept = Vec::with_capacity(self.cleanup_items.len());
+                for item in std::mem::take(&mut self.cleanup_items) {
+                    if !moved_paths.contains(&item.path) {
+                        kept.push(item);
+                    }
+                }
+                self.cleanup_items = kept;
+                self.cleanup_selected = vec![false; self.cleanup_items.len()];
+                self.cleanup_selection = self
+                    .cleanup_selection
+                    .min(self.cleanup_items.len().saturating_sub(1));
             }
-            TaskResult::DuplicateApplied(Ok(())) => {
+            TaskResult::DuplicateApplied(Ok(trashed)) => {
                 self.screen = Screen::Duplicates;
                 self.status = "Selected duplicate moved to system trash.".to_owned();
+                if let Some(report) = &mut self.duplicate_report {
+                    for group in &mut report.groups {
+                        if let Some(position) = group.paths.iter().position(|p| *p == trashed) {
+                            group.paths.remove(position);
+                            let freed = u128::from(group.logical_bytes);
+                            group.reclaimable_bytes = group.reclaimable_bytes.saturating_sub(freed);
+                            report.reclaimable_bytes =
+                                report.reclaimable_bytes.saturating_sub(freed);
+                        }
+                    }
+                    report.groups.retain(|group| group.paths.len() > 1);
+                    self.duplicate_group = self
+                        .duplicate_group
+                        .min(report.groups.len().saturating_sub(1));
+                    self.duplicate_path = 0;
+                }
             }
             TaskResult::DuplicateApplied(Err(error)) => {
                 self.screen = Screen::Duplicates;
@@ -426,17 +461,25 @@ impl App {
         self.status = "Revalidating selected paths and moving them to system trash".to_owned();
         thread::spawn(move || {
             let mut moved = 0usize;
+            let mut moved_paths = Vec::new();
             let mut failed = Vec::new();
             for item in selected {
                 match cleanup::apply_to_trash(&analyzer, &item) {
-                    Ok(()) => moved += 1,
+                    Ok(()) => {
+                        moved += 1;
+                        moved_paths.push(item.path.clone());
+                    }
                     Err(error) => failed.push(format!(
                         "{}: {error:#}",
                         crate::platform::display_path(&item.path)
                     )),
                 }
             }
-            let _ = result_tx.send(TaskResult::CleanupApplied { moved, failed });
+            let _ = result_tx.send(TaskResult::CleanupApplied {
+                moved,
+                moved_paths,
+                failed,
+            });
         });
     }
 
@@ -460,6 +503,7 @@ impl App {
         self.status = "Verifying selected duplicate content before moving it to trash".to_owned();
         thread::spawn(move || {
             let result = duplicates::trash_duplicate(&analyzer, &path, expected_size, &digest)
+                .map(|()| path.clone())
                 .map_err(|error| format!("{error:#}"));
             let _ = result_tx.send(TaskResult::DuplicateApplied(result));
         });
@@ -503,6 +547,15 @@ impl App {
             }
             return Ok(());
         }
+        // Shortcuts are case-insensitive (Caps Lock / Shift); text entry keeps its case.
+        let key = match key.code {
+            KeyCode::Char(character)
+                if self.screen != Screen::PathInput && character.is_alphabetic() =>
+            {
+                KeyEvent::new(KeyCode::Char(character.to_ascii_lowercase()), key.modifiers)
+            }
+            _ => key,
+        };
         match self.screen {
             Screen::Welcome => {}
             Screen::Menu => self.handle_menu_key(key)?,
@@ -1106,6 +1159,11 @@ mod tests {
         assert_eq!(app.cleanup_selected, vec![true, true, false]);
         app.handle_cleanup_key(a);
         assert_eq!(app.cleanup_selected, vec![false, false, false]);
+        // Caps Lock / Shift deliver an uppercase 'A': it must work the same.
+        app.screen = Screen::Cleanup;
+        let upper = KeyEvent::new(KeyCode::Char('A'), KeyModifiers::SHIFT);
+        app.handle_key(upper).expect("key");
+        assert_eq!(app.cleanup_selected, vec![true, true, false]);
     }
 
     fn screen_text(app: &App, width: u16, height: u16) -> String {

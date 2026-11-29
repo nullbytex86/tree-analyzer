@@ -2,6 +2,12 @@
 
 All notable changes are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [1.1.2]
+
+### Fixed
+- Keyboard shortcuts are case-insensitive, so they work with Caps Lock or Shift (for example `A` in Cleanup). Path and search typing keep their case.
+- Cleanup and Duplicates lists now drop items that were just moved to the trash instead of listing them again.
+
 ## [1.1.1]
 
 ### Fixed
