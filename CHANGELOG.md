@@ -2,6 +2,11 @@
 
 All notable changes are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [1.1.5]
+
+### Fixed
+- Linux build error in 1.1.4 (the 1.1.4 release was never published). 1.1.5 contains everything from 1.1.4.
+
 ## [1.1.4]
 
 ### Added
