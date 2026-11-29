@@ -2,7 +2,7 @@
 
 ## Data handling
 
-Tree Analyzer runs locally. It performs **no network access and sends no telemetry**. The local SQLite index contains scanned paths and metadata; protect it like any other information about your files.
+Tree Analyzer runs locally. It sends **no telemetry**. Its only network access is one anonymous request to GitHub for the latest release at startup (disable with Settings `U`); updates are downloaded only after you confirm and are SHA-256 verified. The local SQLite index contains scanned paths and metadata; protect it like any other information about your files.
 
 ## Cleanup behaviour
 

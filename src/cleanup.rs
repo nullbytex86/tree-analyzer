@@ -250,7 +250,9 @@ fn classify_entry(entry: &EntryRecord, now: i64, roots: &[CleanupRoot]) -> Optio
     Some(advice)
 }
 
-pub fn apply_to_trash(analyzer: &Analyzer, advice: &CleanupAdvice) -> Result<()> {
+/// Removes one re-validated cleanup candidate: to the system trash, or for good when permanent.
+/// A failure never falls back to the other method.
+pub fn apply_to_trash(analyzer: &Analyzer, advice: &CleanupAdvice, permanent: bool) -> Result<()> {
     if !matches!(advice.risk, Risk::Safe | Risk::Low) {
         bail!("only SAFE or LOW RISK recommendations can be applied");
     }
@@ -316,13 +318,23 @@ pub fn apply_to_trash(analyzer: &Analyzer, advice: &CleanupAdvice) -> Result<()>
         bail!("candidate changed during final validation; refusing to move it");
     }
 
-    trash::delete(&advice.path)
-        .with_context(|| format!("cannot move {} to the system trash", advice.path.display()))?;
+    if permanent {
+        std::fs::remove_file(&advice.path)
+            .with_context(|| format!("cannot delete {}", advice.path.display()))?;
+    } else {
+        trash::delete(&advice.path).with_context(|| {
+            format!("cannot move {} to the system trash", advice.path.display())
+        })?;
+    }
     let store = Store::open(analyzer.database_path())?;
     store.operation(
         &advice.path,
         advice.logical_bytes,
-        "moved to system trash",
+        if permanent {
+            "permanently deleted"
+        } else {
+            "moved to system trash"
+        },
         checked_epoch_seconds(),
     )?;
     Ok(())
@@ -902,7 +914,7 @@ mod tests {
             file_identity: None,
             link_count: None,
         };
-        assert!(apply_to_trash(&analyzer, &advice).is_err());
+        assert!(apply_to_trash(&analyzer, &advice, false).is_err());
         assert!(!advice.path.exists());
     }
 
@@ -925,7 +937,31 @@ mod tests {
         };
         let analyzer =
             Analyzer::open(fixture.path().join("index.sqlite3"), 1).expect("open test database");
-        assert!(apply_to_trash(&analyzer, &advice).is_err());
+        assert!(apply_to_trash(&analyzer, &advice, false).is_err());
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn permanent_apply_rechecks_size_before_deleting_a_test_fixture() {
+        let fixture = tempfile::tempdir().expect("create isolated cleanup fixture");
+        let path = fixture.path().join("candidate.tmp");
+        fs::write(&path, b"data").expect("write fixture");
+        let metadata = fs::symlink_metadata(&path).expect("read fixture metadata");
+        let advice = CleanupAdvice {
+            path: path.clone(),
+            logical_bytes: metadata.len() + 1,
+            allocated_bytes: crate::store::allocated_bytes(&metadata),
+            risk: Risk::Safe,
+            reason: "fixture".to_owned(),
+            consequence: "fixture".to_owned(),
+            modified_unix: modified_time(metadata.modified().expect("mtime")),
+            file_identity: crate::platform::file_identity(&path),
+            link_count: crate::platform::file_link_count(&path, &metadata),
+        };
+        let analyzer =
+            Analyzer::open(fixture.path().join("index.sqlite3"), 1).expect("open test database");
+        // A stale size must block permanent deletion exactly like the trash path.
+        assert!(apply_to_trash(&analyzer, &advice, true).is_err());
         assert!(path.exists());
     }
 
@@ -978,7 +1014,7 @@ mod tests {
 
         let analyzer =
             Analyzer::open(fixture.path().join("index.sqlite3"), 1).expect("open test database");
-        assert!(apply_to_trash(&analyzer, &advice).is_err());
+        assert!(apply_to_trash(&analyzer, &advice, false).is_err());
         assert!(installer.exists());
     }
 }

@@ -1,8 +1,8 @@
 # FAQ
 
-**Is it safe to run?** Scanning is read-only. Cleanup only moves files to the trash after you select and confirm them. See [Safety](SAFETY.md).
+**Is it safe to run?** Scanning is read-only. Cleanup moves files to the trash (or deletes them for good if you enable that in Settings) after you select and confirm them. See [Safety](SAFETY.md).
 
-**Does it send any data anywhere?** No. There is no network code at runtime and no telemetry. The scan index stays on your machine (it contains your scanned paths, so treat it as private).
+**Does it send any data anywhere?** No telemetry. The only network request is an anonymous GET of the latest GitHub release at startup (turn it off in Settings with `U`); nothing about you or your files is sent. The scan index stays on your machine (it contains your scanned paths, so treat it as private).
 
 **Why does the cleanup list not include my big old files?** Large old files are only shown as REVIEW REQUIRED, and personal folders such as Documents or Pictures are never suggested.
 

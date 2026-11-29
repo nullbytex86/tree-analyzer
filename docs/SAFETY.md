@@ -11,13 +11,13 @@ Tree Analyzer is a *cleanup assistant*, not an auto-cleaner. These rules are enf
 | **REVIEW REQUIRED** | Old installers, crash reports, generated build/dependency folders, very large old files | No - shown with reason and consequence only |
 | **PROTECTED** | System paths, symlinks, reparse points, user-content folders | Never offered |
 
-Classification is local and deterministic: path rules + age + size. No network, no AI, no heuristics that "guess".
+Classification is local and deterministic: path rules + age + size. No AI, no heuristics that "guess".
 
 ## Guarantees
 
 1. Nothing is deleted automatically. Every item starts **unchecked**.
 2. Applying requires selecting items and a second explicit confirmation (`y` in the TUI, typing `yes` in the CLI).
-3. Files go to the **system trash / Recycle Bin**. If the trash operation fails, the error is shown and the file is left untouched - there is **no permanent-delete fallback**.
+3. Files go to the **system trash / Recycle Bin** by default. Settings `D` ("Delete for good") switches to permanent deletion after the same re-validation and confirmation; items still start unchecked. If the trash operation fails, the error is shown and the file is left untouched - there is **no permanent-delete fallback**.
 4. Immediately before acting, identity (file id), size, modification time and link count are re-validated. Any change skips the item.
 5. Symlinks and Windows reparse points are neither followed during scans nor accepted as candidates.
 6. `tree-analyzer cleanup` is a dry run unless `--apply` is passed.

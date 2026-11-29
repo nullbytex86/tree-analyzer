@@ -8,5 +8,6 @@ pub mod scanner;
 pub mod settings;
 pub mod store;
 pub mod tui;
+pub mod update;
 
 pub use model::{EntryKind, EntryRecord, Risk, ScanProgress, ScanSummary};

@@ -9,6 +9,10 @@ pub struct Settings {
     pub workers: usize,
     pub ascii: bool,
     pub resource_saver: bool,
+    /// Delete cleanup/duplicate files for good instead of moving them to the system trash.
+    pub delete_permanently: bool,
+    /// Ask GitHub once at startup whether a newer release exists (no data is sent).
+    pub check_updates: bool,
 }
 
 impl Default for Settings {
@@ -17,6 +21,8 @@ impl Default for Settings {
             workers: crate::scanner::available_parallelism(),
             ascii: false,
             resource_saver: false,
+            delete_permanently: false,
+            check_updates: true,
         }
     }
 }

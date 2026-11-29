@@ -1,4 +1,4 @@
-﻿# Usage
+# Usage
 
 Run `tree-analyzer` with no arguments to open the TUI.
 
@@ -11,7 +11,7 @@ Run `tree-analyzer` with no arguments to open the TUI.
 | Cleanup | Smart Cleanup advice grouped by risk, with reasons |
 | Duplicates | Content-verified duplicate groups |
 | History | Previous scan snapshots |
-| Settings | Workers, ASCII mode and other options |
+| Settings | Workers, ASCII mode, permanent delete, update check |
 
 ## Keys
 
@@ -28,7 +28,7 @@ Run `tree-analyzer` with no arguments to open the TUI.
 | `Y` | Confirm a pending action (anything else cancels) |
 | `Esc` | Back / quit |
 
-Clicking works for the top tabs, menu items, drives, folders and cleanup items (in Explorer and Drives the first click selects, a second click opens). The mouse wheel scrolls the list without moving the selection; any key returns to it. `R` in Cleanup rescans; reopening Cleanup otherwise reuses the last result. The Home screen shows a Benchmark panel: rescan the same folder after an update to see the speed change.
+Clicking works for the top tabs, menu items, drives, folders and cleanup items (in Explorer and Drives the first click selects, a second click opens). The mouse wheel scrolls the list without moving the selection; any key returns to it. `R` in Cleanup rescans; reopening Cleanup otherwise reuses the last result. The Settings: `D` deletes for good instead of using the trash (off by default), `U` turns the startup update check on or off. When a newer release exists Home shows a banner; `Y` downloads it and verifies its SHA-256. The Home screen shows a Benchmark panel: rescan the same folder after an update to see the speed change.
 
 ## Command line
 
@@ -36,7 +36,7 @@ Clicking works for the top tabs, menu items, drives, folders and cleanup items (
 tree-analyzer scan <DIR>                         # scan and store a snapshot
 tree-analyzer scan <DIR> --format json --output report.json
 tree-analyzer cleanup                            # dry run (default)
-tree-analyzer cleanup --apply                    # asks for confirmation, moves to trash
+tree-analyzer cleanup --apply                    # asks for confirmation; trash, or permanent if enabled in Settings
 tree-analyzer duplicates
 tree-analyzer report --format html --output report.html
 tree-analyzer history

@@ -83,10 +83,20 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App) {
             draw_dialog(
                 frame,
                 body,
-                " Move to system trash? ",
-                &format!(
-                    "Move {count} selected SAFE / LOW RISK item(s) to the trash.\nEvery path is re-verified (identity, size, date, links) right before it moves.\nNothing is permanently deleted."
-                ),
+                if app.settings.delete_permanently {
+                    " DELETE PERMANENTLY? "
+                } else {
+                    " Move to system trash? "
+                },
+                &if app.settings.delete_permanently {
+                    format!(
+                        "PERMANENTLY DELETE {count} selected SAFE / LOW RISK item(s).\nThey do NOT go to the trash and cannot be recovered.\nEvery path is re-verified (identity, size, date, links) right before it is removed."
+                    )
+                } else {
+                    format!(
+                        "Move {count} selected SAFE / LOW RISK item(s) to the trash.\nEvery path is re-verified (identity, size, date, links) right before it moves.\nNothing is permanently deleted."
+                    )
+                },
                 WARN,
                 app.settings.ascii,
             );
@@ -112,7 +122,12 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App) {
                 .and_then(|g| g.paths.get(app.duplicate_path))
                 .map(|p| {
                     format!(
-                        "Move this copy to the system trash?\n{}\nIts BLAKE3 content is verified again first.",
+                        "{}\n{}\nIts BLAKE3 content is verified again first.",
+                        if app.settings.delete_permanently {
+                            "PERMANENTLY DELETE this copy (no trash)?"
+                        } else {
+                            "Move this copy to the system trash?"
+                        },
                         display_path(p)
                     )
                 })
@@ -120,7 +135,11 @@ pub(super) fn draw(frame: &mut Frame<'_>, app: &App) {
             draw_dialog(
                 frame,
                 body,
-                " Trash this copy? ",
+                if app.settings.delete_permanently {
+                    " Delete this copy? "
+                } else {
+                    " Trash this copy? "
+                },
                 &message,
                 WARN,
                 app.settings.ascii,
@@ -400,7 +419,28 @@ fn draw_home(frame: &mut Frame<'_>, area: Rect, app: &App) {
             Style::default().fg(MUTED),
         )));
     }
-    frame.render_widget(Paragraph::new(lines), inner);
+    let banner = match &app.update {
+        crate::tui::UpdateState::Idle => None,
+        crate::tui::UpdateState::Available(release) => Some((
+            format!(" Update {} available - press Y to download", release.tag),
+            WARN,
+        )),
+        crate::tui::UpdateState::Downloading(tag) => {
+            Some((format!(" Downloading {tag} and verifying SHA-256..."), WARN))
+        }
+        crate::tui::UpdateState::Ready(path) => Some((
+            format!(" Verified update saved: {}", path.display()),
+            ACCENT2,
+        )),
+        crate::tui::UpdateState::Failed(error) => {
+            Some((format!(" Update failed: {error}"), Color::Red))
+        }
+    };
+    if let Some((text, color)) = banner {
+        lines.push(Line::from(""));
+        lines.push(Line::styled(text, Style::default().fg(color)));
+    }
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 
     let Some(side) = side else { return };
     let parts = Layout::default()
@@ -491,7 +531,7 @@ fn draw_home(frame: &mut Frame<'_>, area: Rect, app: &App) {
     let tick = if ascii { "+" } else { "✓" };
     let lines = [
         "Nothing is deleted automatically",
-        "Items start unchecked; trash only",
+        "Items start unchecked; trash by default",
         "Everything is re-verified before acting",
         "Fully local: no network, no telemetry",
     ]
@@ -1829,6 +1869,24 @@ fn draw_settings(frame: &mut Frame<'_>, area: Rect, app: &App) {
             Span::styled("Resource saver   ", Style::default().fg(TEXT)),
             switch(app.settings.resource_saver),
             Span::styled("   R", Style::default().fg(MUTED)),
+        ]),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("Delete for good  ", Style::default().fg(TEXT)),
+            switch(app.settings.delete_permanently),
+            Span::styled(
+                "   D   skips the trash; cannot be undone",
+                Style::default().fg(MUTED),
+            ),
+        ]),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled("Check updates   ", Style::default().fg(TEXT)),
+            switch(app.settings.check_updates),
+            Span::styled(
+                "   U   asks GitHub for the latest release",
+                Style::default().fg(MUTED),
+            ),
         ]),
         Line::from(""),
         Line::styled(

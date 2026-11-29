@@ -46,7 +46,7 @@ Downloads the latest release, **verifies its SHA-256**, installs for your user a
 | **Fast** | Parallel scanner, SQLite snapshots you can reopen |
 | **Accurate** | Logical and on-disk size; hard links, sparse and compressed files |
 | **Reports** | Export JSON, CSV or HTML |
-| **Private** | No network, no telemetry, no AI at runtime |
+| **Private** | No telemetry, no AI. One opt-out GitHub release check (Settings `U`) |
 
 ## Take a look
 
@@ -68,7 +68,7 @@ Downloads the latest release, **verifies its SHA-256**, installs for your user a
 **It never deletes anything on its own.**
 
 - Every item starts **unchecked**; you select, then confirm.
-- Files go to the system **Recycle Bin / Trash only** - no permanent-delete fallback.
+- Files go to the system **Recycle Bin / Trash** by default - no permanent-delete fallback. Settings `D` switches to permanent delete (still re-validated and confirmed).
 - Identity, size, modification time and link count are **re-checked right before acting**.
 - Symlinks and reparse points are never followed; system paths are refused.
 - Command-line cleanup is a **dry run** unless you pass `--apply`.

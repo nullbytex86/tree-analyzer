@@ -260,7 +260,14 @@ fn cleanup_command(dry_run: bool, apply: bool) -> Result<()> {
         println!("No SAFE or LOW RISK items are eligible for cleanup.");
         return Ok(());
     }
-    print!("Move {eligible} SAFE/LOW items to the system trash? Type 'yes' to confirm: ");
+    let permanent = crate::settings::Settings::load()?.delete_permanently;
+    if permanent {
+        print!(
+            "PERMANENTLY DELETE {eligible} SAFE/LOW items (no trash, cannot be undone)? Type 'yes' to confirm: "
+        );
+    } else {
+        print!("Move {eligible} SAFE/LOW items to the system trash? Type 'yes' to confirm: ");
+    }
     std::io::stdout().flush()?;
     let mut confirmation = String::new();
     std::io::stdin().read_line(&mut confirmation)?;
@@ -274,7 +281,7 @@ fn cleanup_command(dry_run: bool, apply: bool) -> Result<()> {
         .iter()
         .filter(|item| matches!(item.risk, Risk::Safe | Risk::Low))
     {
-        match cleanup::apply_to_trash(&analyzer, item) {
+        match cleanup::apply_to_trash(&analyzer, item, permanent) {
             Ok(()) => moved += 1,
             Err(error) => {
                 failed += 1;
@@ -285,7 +292,9 @@ fn cleanup_command(dry_run: bool, apply: bool) -> Result<()> {
             }
         }
     }
-    println!("Moved {moved} item(s) to trash; {failed} failed.");
+    let verb = if permanent { "Deleted" } else { "Moved" };
+    let target = if permanent { "permanently" } else { "to trash" };
+    println!("{verb} {moved} item(s) {target}; {failed} failed.");
     Ok(())
 }
 

@@ -1,6 +1,15 @@
-﻿# Changelog
+# Changelog
 
 All notable changes are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/) and the project uses [Semantic Versioning](https://semver.org/).
+
+## [1.2.0]
+
+### Added
+- Settings `D` ("Delete for good"): deletes cleanup and duplicate files permanently instead of moving them to the trash. Off by default; items still start unchecked and every action is re-validated and confirmed. There is no fallback between the two modes.
+- Update check: at startup one anonymous request asks GitHub for the latest release. If a newer one exists, Home shows a banner; press `Y` to download it. The archive is verified against its SHA-256 before it is unpacked to the data directory (`updates/<tag>`); the running program is not replaced. Turn it off in Settings with `U`.
+
+### Changed
+- The "no network" statement now reads "no telemetry"; the update check is the only network access.
 
 ## [1.1.5]
 

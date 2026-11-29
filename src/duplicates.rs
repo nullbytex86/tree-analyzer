@@ -32,6 +32,7 @@ pub fn trash_duplicate(
     path: &std::path::Path,
     expected_size: u64,
     expected_digest: &str,
+    permanent: bool,
 ) -> Result<()> {
     let before = std::fs::symlink_metadata(path)
         .with_context(|| format!("cannot inspect {}", path.display()))?;
@@ -77,12 +78,20 @@ pub fn trash_duplicate(
     {
         bail!("selected duplicate changed before it could be moved to trash");
     }
-    trash::delete(path)
-        .with_context(|| format!("cannot move {} to the system trash", path.display()))?;
+    if permanent {
+        std::fs::remove_file(path).with_context(|| format!("cannot delete {}", path.display()))?;
+    } else {
+        trash::delete(path)
+            .with_context(|| format!("cannot move {} to the system trash", path.display()))?;
+    }
     Store::open(analyzer.database_path())?.operation(
         path,
         expected_size,
-        "duplicate moved to system trash",
+        if permanent {
+            "duplicate permanently deleted"
+        } else {
+            "duplicate moved to system trash"
+        },
         checked_epoch_seconds(),
     )?;
     Ok(())

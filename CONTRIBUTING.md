@@ -8,7 +8,7 @@ Thanks for your interest! Tree Analyzer is MIT-licensed and welcomes issues and 
 - **Safety first.** Nothing may delete data automatically; items start unchecked; files go to the system trash only; a failed trash operation must never fall back to permanent deletion; identity/size/mtime/link count are re-validated right before acting.
 - **Never test deletion against real user data.** Use `tempfile` fixtures with synthetic content only.
 - Add regression tests when touching path validation, symlinks/reparse points, hard links, sparse files or cleanup recommendations.
-- No network access, telemetry or external AI at runtime.
+- No telemetry or external AI at runtime. The only network access is the opt-out update check (`src/update.rs`).
 - Do not commit private paths, usernames, scan databases or machine-specific logs.
 
 ## Local checks

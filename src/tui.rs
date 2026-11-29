@@ -81,7 +81,24 @@ enum TaskResult {
     DuplicateApplied(std::result::Result<PathBuf, String>),
 }
 
+/// Progress of the opt-out update check shown as a banner on the home screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum UpdateState {
+    Idle,
+    Available(crate::update::Release),
+    Downloading(String),
+    Ready(PathBuf),
+    Failed(String),
+}
+
+enum UpdateMsg {
+    Checked(Option<crate::update::Release>),
+    Downloaded(std::result::Result<PathBuf, String>),
+}
+
 struct App {
+    update: UpdateState,
+    update_rx: Option<Receiver<UpdateMsg>>,
     analyzer: Analyzer,
     settings: Settings,
     screen: Screen,
@@ -144,7 +161,19 @@ impl App {
         } else {
             settings.workers.min(available_parallelism())
         })?;
+        let update_rx = settings.check_updates.then(|| {
+            let (tx, rx) = bounded(2);
+            std::thread::spawn(move || {
+                // A failed check (offline, rate limit) is silent: it is only a convenience.
+                if let Ok(found) = crate::update::check_latest() {
+                    let _ = tx.send(UpdateMsg::Checked(found));
+                }
+            });
+            rx
+        });
         Ok(Self {
+            update: UpdateState::Idle,
+            update_rx,
             analyzer,
             settings,
             screen: Screen::Welcome,
@@ -204,7 +233,37 @@ impl App {
     }
 
     /// Keeps the drive usage bars live while a drive-related screen is open.
+    fn poll_update(&mut self) {
+        let Some(rx) = &self.update_rx else { return };
+        while let Ok(message) = rx.try_recv() {
+            match message {
+                UpdateMsg::Checked(Some(release)) => self.update = UpdateState::Available(release),
+                UpdateMsg::Checked(None) => {}
+                UpdateMsg::Downloaded(Ok(path)) => self.update = UpdateState::Ready(path),
+                UpdateMsg::Downloaded(Err(error)) => self.update = UpdateState::Failed(error),
+            }
+        }
+    }
+
+    /// Downloads and verifies the new release after the user confirmed with Y.
+    fn start_update_download(&mut self) {
+        let UpdateState::Available(release) = self.update.clone() else {
+            return;
+        };
+        let (tx, rx) = bounded(2);
+        self.update_rx = Some(rx);
+        self.update = UpdateState::Downloading(release.tag.clone());
+        std::thread::spawn(move || {
+            let result = crate::store::Store::data_dir()
+                .map(|dir| dir.join("updates"))
+                .and_then(|dir| crate::update::download_and_unpack(&release, &dir))
+                .map_err(|error| format!("{error:#}"));
+            let _ = tx.send(UpdateMsg::Downloaded(result));
+        });
+    }
+
     fn tick(&mut self) {
+        self.poll_update();
         let watching = matches!(
             self.screen,
             Screen::Menu | Screen::Drives | Screen::Results | Screen::Cleanup | Screen::CleanupDone
@@ -453,7 +512,12 @@ impl App {
                 moved_paths,
                 failed,
             } => {
-                self.status = format!("Moved {moved} item(s) to trash; {} failed", failed.len());
+                let (verb, target) = if self.settings.delete_permanently {
+                    ("Deleted", "permanently")
+                } else {
+                    ("Moved", "to the system trash")
+                };
+                self.status = format!("{verb} {moved} item(s) {target}; {} failed", failed.len());
                 // Drop what was just trashed so it is not listed (or re-applied) again.
                 let mut kept = Vec::with_capacity(self.cleanup_items.len());
                 let mut freed: u64 = 0;
@@ -465,7 +529,7 @@ impl App {
                     }
                 }
                 self.notice = Some(format!(
-                    "Moved {moved} item(s) to the system trash.\nFreed about {}.\n{} item(s) failed.\n\nNothing was rescanned; press R in Cleanup to scan again.",
+                    "{verb} {moved} item(s) {target}.\nFreed about {}.\n{} item(s) failed.\n\nNothing was rescanned; press R in Cleanup to scan again.",
                     format_bytes(u128::from(freed)),
                     failed.len()
                 ));
@@ -516,13 +580,19 @@ impl App {
         let analyzer = self.analyzer.clone();
         self.task_rx = Some(result_rx);
         self.screen = Screen::Scanning;
-        self.status = "Revalidating selected paths and moving them to system trash".to_owned();
+        let permanent = self.settings.delete_permanently;
+        self.status = if permanent {
+            "Revalidating selected paths and deleting them permanently"
+        } else {
+            "Revalidating selected paths and moving them to system trash"
+        }
+        .to_owned();
         thread::spawn(move || {
             let mut moved = 0usize;
             let mut moved_paths = Vec::new();
             let mut failed = Vec::new();
             for item in selected {
-                match cleanup::apply_to_trash(&analyzer, &item) {
+                match cleanup::apply_to_trash(&analyzer, &item, permanent) {
                     Ok(()) => {
                         moved += 1;
                         moved_paths.push(item.path.clone());
@@ -558,11 +628,13 @@ impl App {
         let (result_tx, result_rx) = bounded(1);
         self.task_rx = Some(result_rx);
         self.screen = Screen::Scanning;
-        self.status = "Verifying selected duplicate content before moving it to trash".to_owned();
+        let permanent = self.settings.delete_permanently;
+        self.status = "Verifying selected duplicate content before removing it".to_owned();
         thread::spawn(move || {
-            let result = duplicates::trash_duplicate(&analyzer, &path, expected_size, &digest)
-                .map(|()| path.clone())
-                .map_err(|error| format!("{error:#}"));
+            let result =
+                duplicates::trash_duplicate(&analyzer, &path, expected_size, &digest, permanent)
+                    .map(|()| path.clone())
+                    .map_err(|error| format!("{error:#}"));
             let _ = result_tx.send(TaskResult::DuplicateApplied(result));
         });
     }
@@ -671,6 +743,7 @@ impl App {
                 5 => self.screen = Screen::Settings,
                 _ => self.should_exit = true,
             },
+            KeyCode::Char('y') => self.start_update_download(),
             KeyCode::Char('q') | KeyCode::Esc => self.should_exit = true,
             _ => {}
         }
@@ -1047,6 +1120,10 @@ impl App {
             }
             KeyCode::Char('a') => self.settings.ascii = !self.settings.ascii,
             KeyCode::Char('r') => self.settings.resource_saver = !self.settings.resource_saver,
+            KeyCode::Char('d') => {
+                self.settings.delete_permanently = !self.settings.delete_permanently
+            }
+            KeyCode::Char('u') => self.settings.check_updates = !self.settings.check_updates,
             KeyCode::Esc | KeyCode::Enter => self.screen = Screen::Menu,
             _ => {}
         }
@@ -1323,6 +1400,8 @@ mod tests {
             speed_history: Vec::new(),
             last_sample: Instant::now(),
             last_files: 0,
+            update: UpdateState::Idle,
+            update_rx: None,
         }
     }
 
